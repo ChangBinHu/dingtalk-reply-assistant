@@ -85,7 +85,6 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                                 styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let heading = NSTextField(labelWithString:"钉钉回复建议")
     let suggestion = NSTextView()
-    let confirm = NSButton(checkboxWithTitle:"我已核对当前会话和原消息",target:nil,action:nil)
     let adopt = NSButton(title:"采纳到输入框",target:nil,action:nil)
     var statusItem: NSStatusItem!
     var timer: Timer?
@@ -94,6 +93,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     var preview = false
     var epoch = 0
     var busy = false
+    var adoptionPending = false
     var adopted = Set<String>()
     var status = "等待钉钉聊天窗口"
     let session = URLSession(configuration:.ephemeral)
@@ -122,12 +122,11 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         suggestion.textColor = .secondaryLabelColor;suggestion.font = .systemFont(ofSize:14)
         suggestion.isVerticallyResizable=true;suggestion.isHorizontallyResizable=false
         suggestion.textContainer?.widthTracksTextView=true;scroll.documentView=suggestion
-        confirm.frame=NSRect(x:14,y:10,width:310,height:24);confirm.font = .systemFont(ofSize:11);confirm.target=self;confirm.action=#selector(confirmationChanged)
-        adopt.frame=NSRect(x:328,y:6,width:148,height:30);adopt.bezelStyle = .rounded;adopt.target=self;adopt.action=#selector(accept)
+        adopt.frame=NSRect(x:14,y:6,width:462,height:30);adopt.bezelStyle = .rounded;adopt.target=self;adopt.action=#selector(accept)
         let dismiss=NSButton(title:"×",target:self,action:#selector(hideSuggestion))
         dismiss.frame=NSRect(x:450,y:84,width:26,height:24);dismiss.bezelStyle = .inline
         dismiss.toolTip="收起这条建议"
-        for child in [heading,scroll,confirm,adopt,dismiss] {view.addSubview(child)}
+        for child in [heading,scroll,adopt,dismiss] {view.addSubview(child)}
         timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in self?.tick() }
         tick()
     }
@@ -158,7 +157,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     func clear(_ reason: String) {
         epoch += 1
         status=reason;statusItem.button?.toolTip=reason;panel.orderOut(nil)
-        snapshot=nil;task=nil;confirm.state = .off;adopt.isEnabled=false;report()
+        snapshot=nil;task=nil;adopt.isEnabled=false;report()
     }
     func foregroundAllowed() -> Bool {
         allowedForeground(NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
@@ -170,16 +169,15 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         guard let chat=currentChat() else {clear("未识别到支持的聊天标题和输入框");return}
         guard chat.input.isEmpty else {clear("输入框已有文字，保留原内容，不覆盖");return}
         if preview {
-            task=nil;snapshot=chat;confirm.state = .off;confirm.isEnabled=false;adopt.isEnabled=false
+            task=nil;snapshot=chat;adopt.isEnabled=false
             heading.stringValue="样式预览 · " + chat.title + " · 不会填入或发送"
             suggestion.string="这里会灰色展示整理好的回复建议。正式建议生成后，核对当前私聊与原消息，再点击采纳；最后由你在钉钉手动发送。"
-            confirm.title="预览模式不能采纳"
+            adopt.title="预览模式不能采纳"
             guard position(chat) else {clear("窗口外侧空间不足，建议已收起；可缩小钉钉窗口或打开审核页面");return};panel.orderFrontRegardless();status="样式预览，不读取或填入草稿";report();return
         }
-        confirm.isEnabled=true
         if let previous=snapshot, !chat.same(as:previous) {clear("会话已切换，正在重新匹配")}
         if panel.isVisible && !position(chat) {clear("窗口外侧空间不足，建议已收起；可缩小钉钉窗口或打开审核页面");return}
-        guard !busy else {return};busy=true
+        guard !busy && !adoptionPending else {return};busy=true
         request("/api/tasks") { [weak self] data in
             guard let self=self else{return}
             guard let data=data, let tasks=try? JSONDecoder().decode([ReplyTask].self,from:data),
@@ -196,12 +194,12 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                       let draft=full.draft,!draft.isEmpty,
                       let now=currentChat(),now.same(as:chat),now.input.isEmpty,
                       self.foregroundAllowed() else {self.clear("草稿或当前会话已变化，重新匹配中");return}
-                if self.task?.id != full.id || self.task?.version != full.version || self.snapshot?.same(as:now) != true {self.confirm.state = .off}
                 self.task=full;self.snapshot=now
                 self.heading.stringValue="建议回复 · \(now.title) · 仅你可见，尚未发送"
-                self.suggestion.string=draft;self.confirm.title="确认是与「\(now.title)」的私聊，非群聊"
-                self.confirmationChanged();guard self.position(now) else {self.clear("窗口外侧空间不足，建议已收起；可缩小钉钉窗口或打开审核页面");return};self.panel.orderFrontRegardless()
-                self.status="已匹配私聊草稿与空输入框；会话类型和收件人需你核对";self.report()
+                self.suggestion.string=draft;self.adopt.title="采纳到\(now.title)的输入框"
+                self.adopt.toolTip="仅填入当前私聊输入框，由你手动发送"
+                self.adopt.isEnabled = !self.adoptionPending;guard self.position(now) else {self.clear("窗口外侧空间不足，建议已收起；可缩小钉钉窗口或打开审核页面");return};self.panel.orderFrontRegardless()
+                self.status="已匹配私聊草稿与空输入框；点击对应收件人的采纳按钮仅填入文字";self.report()
             }
         }
     }
@@ -222,21 +220,22 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {completion(valid ? data:nil)}
         }.resume()
     }
-    @objc func confirmationChanged() {adopt.isEnabled=confirm.state == .on && task != nil}
     @objc func accept() {
-        guard let before=snapshot,let expected=task,confirm.state == .on else {return}
+        guard !adoptionPending, !preview, adopt.isEnabled, let before=snapshot,let expected=task else {return}
         let approvedEpoch = epoch
-        // Consume this confirmation before asynchronous version validation.
-        confirm.state = .off;adopt.isEnabled=false
+        // The named button click confirms this exact draft and destination.
+        adoptionPending=true;adopt.isEnabled=false
         request("/api/tasks/"+expected.id) { [weak self] data in
-            guard let self=self,self.epoch == approvedEpoch,let data=data,let fresh=try? JSONDecoder().decode(ReplyTask.self,from:data),
+            guard let self=self else {return}
+            defer {self.adoptionPending=false}
+            guard self.epoch == approvedEpoch,let data=data,let fresh=try? JSONDecoder().decode(ReplyTask.self,from:data),
                   let now=currentChat(),let draft=fresh.draft,!draft.isEmpty,
                   mayAdopt(sameConversation:now.same(as:before),sameEditor:CFEqual(now.editor,before.editor),
                            empty:now.input.isEmpty,confirmed:true,
                            frontmost:self.foregroundAllowed(),
-                           versionMatches:fresh.id == expected.id && fresh.version == expected.version && fresh.status == "review" && fresh.draft == expected.draft),
+                           versionMatches:fresh.id == expected.id && fresh.target == expected.target && fresh.profile == expected.profile && fresh.version == expected.version && fresh.status == "review" && fresh.draft == expected.draft),
                   candidates([fresh],title:now.title,visible:now.messages).count == 1 else {
-                self?.clear("采纳已取消：会话、输入内容或草稿发生变化");return
+                self.clear("采纳已取消：会话、输入内容或草稿发生变化");return
             }
             // Direct AX assignment only. No clipboard, keystrokes, Enter, or send endpoint.
             let result=AXUIElementSetAttributeValue(now.editor,kAXValueAttribute as CFString,draft as CFString)
