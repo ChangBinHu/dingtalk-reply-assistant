@@ -9,6 +9,7 @@ from pathlib import Path
 DEFAULT = {
     'profile': '', 'listen_at': False, 'private_mode': 'off', 'contacts': [],
     'memory_enabled': False, 'style_preferences': '',
+    'knowledge_enabled': False, 'knowledge_share': False,
     'notifications': True, 'assistant_avatar': True, 'model': '',
     'projects': [],
 }
@@ -33,7 +34,7 @@ def validate_config(value):
         raise ValueError('每个实例只能选择一个组织')
     if not isinstance(cfg['style_preferences'], str) or len(cfg['style_preferences']) > 3000:
         raise ValueError('风格偏好不能超过 3000 字符')
-    for field in ('listen_at', 'notifications', 'assistant_avatar', 'memory_enabled'):
+    for field in ('listen_at', 'notifications', 'assistant_avatar', 'memory_enabled', 'knowledge_enabled', 'knowledge_share'):
         if type(cfg[field]) is not bool:
             raise ValueError(f'{field} 必须为布尔值')
     if not isinstance(cfg['projects'], list) or len(cfg['projects']) > 30:

@@ -14,7 +14,7 @@ PRIVATE = 'user_im_message_receive_o2o'
 PRIVATE_ALL = 'user_im_message_receive_o2o_all'
 
 
-def parse_event(raw):
+def parse_event(raw, knowledge=False):
     kind = raw.get('event_type', raw.get('type', ''))
     if kind not in (AT, GROUP_ALL, PRIVATE, PRIVATE_ALL):
         return None
@@ -23,7 +23,7 @@ def parse_event(raw):
         data = json.loads(data)
     if not isinstance(data, dict):
         raise ValueError('消息 data 不是对象')
-    if data.get('subject', {}).get('isSelfLoop'):
+    if data.get('subject', {}).get('isSelfLoop') and not knowledge:
         return None
     if raw.get('projection_error'):
         raise ValueError('事件投影失败，未建立回复任务')
@@ -49,7 +49,7 @@ def parse_event(raw):
             content = content.get('content', '')
     # DWS currently exposes mention text, not a structured at-all flag.
     # Only inspect the current message body, never nested quotes/forwards.
-    if kind == GROUP_ALL and (not isinstance(content, str) or '@所有人' not in content):
+    if kind == GROUP_ALL and not knowledge and (not isinstance(content, str) or '@所有人' not in content):
         return None
     if not isinstance(content, str) or not content.strip():
         content = '[非文本消息：请在钉钉查看原消息，并补充问题文字后分析]'
@@ -58,6 +58,10 @@ def parse_event(raw):
         sender = '未知联系人'
     message = dict(key=f'{target}:{message_id}', kind='group' if kind in (AT, GROUP_ALL) else 'private',
                 target=target, sender=sender, sender_id=body.get('senderOpenDingTalkId', ''), text=content[:16000], source='live')
+    if knowledge:
+        message['key']=message_id
+        message['target']=body.get('openConversationId') or target
+        message['timestamp']=str(raw.get('event_born_time') or raw.get('received_at_unix_ms') or '')
     return None if system_message_category(message) else message
 
 
@@ -159,8 +163,9 @@ def identity(profile):
 
 
 class Listener:
-    def __init__(self, name, args, on_message):
+    def __init__(self, name, args, on_message, parser=parse_event):
         self.name, self.args, self.on_message = name, args, on_message
+        self.parser = parser
         self.stop_event = threading.Event()
         self.process = None
         self.thread = None
@@ -211,7 +216,7 @@ class Listener:
                         if len(line) > 1048576:
                             raise ValueError('事件超过大小限制')
                         try:
-                            msg = parse_event(json.loads(line))
+                            msg = self.parser(json.loads(line))
                             if msg:
                                 self.on_message(msg)
                                 self.received += 1

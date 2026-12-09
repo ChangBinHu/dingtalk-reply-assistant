@@ -186,6 +186,29 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(result['status'], 'send_unknown')
 
+    def test_chat_knowledge_scoping_delete_and_token(self):
+        from unittest.mock import patch
+        with patch.object(self.service.account_cache,'get',return_value=dict(corp_id='corp',user_id='me')):
+            for p in ['corp:me','other:me']:
+                self.service.chat_knowledge.ingest(dict(profile=p,key='m',target='c',kind='group',sender='同事',text='退款规则：支付后七天内申请，需要订单号。'))
+            code,data=self.request('GET','/api/chat-knowledge')
+            self.assertEqual(code,200)
+            self.assertEqual(len(data['entries']),1)
+            ident=data['entries'][0]['id']
+            self.assertEqual(self.request('POST','/api/chat-knowledge',dict(action='remove',id=ident))[0],403)
+            code,data=self.request('POST','/api/chat-knowledge',dict(action='remove',id=ident),self.headers())
+            self.assertEqual(code,200)
+            self.assertEqual(data['stats']['count'],0)
+            self.assertEqual(self.service.chat_knowledge.stats('other:me')['count'],1)
+            self.assertEqual(self.sent,[])
+
+    def test_chat_knowledge_identity_failure_is_actionable(self):
+        from unittest.mock import patch
+        with patch.object(self.service.account_cache,'get',side_effect=RuntimeError('private output')):
+            code,data=self.request('GET','/api/chat-knowledge')
+            self.assertEqual(code,400)
+            self.assertNotIn('private output',data['error'])
+
 
 if __name__ == '__main__':
     unittest.main()

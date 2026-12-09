@@ -13,10 +13,11 @@ function action(fn) { return async event => { const button = event.currentTarget
 function badge(status) { return el('span','badge '+status,labels[status] || status); }
 function time(value) { return new Date(value*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}); }
 function setView(next) {
-  view = next; $('inbox-view').hidden = next !== 'inbox'; $('settings-view').hidden = next !== 'settings';
+  view = next; $('knowledge-view').hidden=next!=='knowledge';$('nav-knowledge').classList.toggle('active',next==='knowledge'); $('inbox-view').hidden = next !== 'inbox'; $('settings-view').hidden = next !== 'settings';
   $('nav-inbox').classList.toggle('active',next==='inbox'); $('nav-settings').classList.toggle('active',next==='settings');
   $('page-title').textContent = next==='inbox' ? '回复审核' : '资料与监听';
   $('page-subtitle').textContent = next==='inbox' ? '让资料提供依据，让你掌握最后一句话。' : '把消息与本地代码、知识文档连接起来。';
+  if(next==='knowledge') { $('page-title').textContent='聊天知识库';$('page-subtitle').textContent='本机保存，按需检索，来源可追溯。';$('setup-guide').hidden=true;renderKnowledge().catch(e=>toast(e.message)); }
   if(next==='settings') {renderSetup().catch(e=>toast(e.message));renderSettings();renderMemory().catch(e=>toast(e.message));}
 }
 function renderStatus() {
@@ -68,6 +69,7 @@ function renderDetail() {
     body.append(refs);
     if(t.analysis.uncertainties?.length) body.append(el('div','uncertainties','仍需核实：\n'+t.analysis.uncertainties.join('\n')));
     const snap=t.snapshot;
+    if(snap.chat_knowledge?.length) {const k=el('details');k.append(el('summary','','本次交给 Codex 的历史知识片段'));for(const item of snap.chat_knowledge)k.append(el('p','muted',(item.sender||'历史来源')+' · '+item.timestamp),el('pre','',item.body));body.append(k);}
     if(snap.path) {
     for(const source of snap.sources||[snap])body.append(el('p','muted',(source.name?source.name+' · ':'')+(source.kind==='knowledge'?'本地知识库 · '+source.basis:'本地代码 · '+(source.branch||'未知分支')+' · '+(source.commit?.slice(0,9)||'无提交信息')+(source.dirty?' · 含未提交改动':'')+'。不代表线上部署版本。')));
     const excerpts=el('details'); excerpts.append(el('summary','','查看检索到的资料片段'));
@@ -145,7 +147,7 @@ $('add-contact').onclick=()=>{$('contacts').append(contactRow({}));$('no-contact
 $('save-settings').onclick=action(async()=>{
   const projects=[...$('projects').children].map(card=>{const p={id:card.dataset.id};for(const input of card.querySelectorAll('[data-key]'))p[input.dataset.key]=input.dataset.key==='keywords'?input.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean):input.value.trim();return p;});
   const contacts=[...$('contacts').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(input=>[input.dataset.key,input.value.trim()])));
-  state.config=await api('/api/config',{projects,contacts,memory_enabled:$('memory-enabled').checked,style_preferences:$('style-preferences').value,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked,assistant_avatar:$('assistant-avatar').checked});toast('配置已保存，提醒设置立即生效');
+  state.config=await api('/api/config',{...state.config,projects,contacts,memory_enabled:$('memory-enabled').checked,style_preferences:$('style-preferences').value,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked,assistant_avatar:$('assistant-avatar').checked});toast('配置已保存，提醒设置立即生效');
 });
 $('reconnect').onclick=action(async()=>{await api('/api/reconnect',{});toast('正在重新连接钉钉');});
 async function openLinkedTask() {
@@ -161,7 +163,7 @@ window.addEventListener('hashchange',()=>{
 async function renderSetup() {
   const setup=await api('/api/setup');
   renderAuth(setup.auth);
-  $('setup-guide').hidden=view!=='settings' && setup.dependencies_ready && state.config.projects.length>0 && location.hash!=='#setup';
+  $('setup-guide').hidden=view==='knowledge' || view!=='settings' && setup.dependencies_ready && state.config.projects.length>0 && location.hash!=='#setup';
   $('setup-dependencies').textContent=setup.dependencies.map(x=>x.name+'：'+(x.installed?(x.bundled?'已内置':'已找到命令'):'未安装或安装包不完整')).join(' · ');
 }
 function renderAuth(auth) {
@@ -204,3 +206,36 @@ async function renderMemory() {
 $('memory-refresh').onclick=action(renderMemory);
 $('memory-sync').onclick=action(async()=>{await api('/api/memory',{action:'sync'});toast('已开始检查，稍后刷新样本');});
 $('memory-clear').onclick=action(async()=>{if(!confirm('清空所有回复样本？将从现在重新积累，不恢复旧样本。'))return;await api('/api/memory',{action:'clear'});await renderMemory();});
+
+let knowledgeOffset=0, knowledgeRows=[], knowledgeDirty=false, knowledgeLoading=false;
+for(const id of ['knowledge-enabled','knowledge-share'])$(id).onchange=()=>{knowledgeDirty=true;};
+$('nav-knowledge').onclick=()=>setView('knowledge');
+async function renderKnowledge(){
+  if(knowledgeLoading)return;
+  knowledgeLoading=true;
+  try {
+  const data=await api('/api/chat-knowledge?q='+encodeURIComponent($('knowledge-search').value)+'&offset='+knowledgeOffset);
+  if(!knowledgeDirty){$('knowledge-enabled').checked=data.enabled;$('knowledge-share').checked=data.share;}
+  $('knowledge-storage').textContent='已保存 '+data.stats.count+' 条 · 数据库 '+(data.stats.bytes/1024/1024).toFixed(2)+' MB · 本机目录：'+data.stats.path+' · '+data.incremental;
+  const j=data.job, names={idle:'尚未初始化',running:'导入中',paused:'已暂停，可继续',failed:'导入未完成，可重试',complete:'已完成所选范围内接口返回的数据'};
+  $('knowledge-progress').textContent=(names[j.status]||j.status)+'；已扫描 '+(j.scanned||0)+' 条，保存 '+(j.stored||0)+' 条，过滤 '+(j.filtered||0)+' 条，重复 '+(j.duplicates||0)+' 条。'+(j.error||'');
+  $('knowledge-init').disabled=j.status==='running';
+  $('knowledge-pause').disabled=j.status!=='running';
+  $('knowledge-resume').disabled=!['paused','failed'].includes(j.status);
+  knowledgeRows=data.entries;
+  $('knowledge-items').replaceChildren(...data.entries.map(item=>{
+    const card=el('article','settings-card');card.append(el('h3','',item.sender||'聊天来源'),el('p','muted',(item.kind==='group'?'群聊':'私聊')+' · '+item.timestamp+' · 会话 '+item.target+' · 消息 '+item.message_id),el('pre','',item.body));
+    const remove=el('button','danger','删除知识');remove.onclick=action(async()=>{if(!confirm('删除此知识片段？再次导入同一消息不会恢复。'))return;await api('/api/chat-knowledge',{action:'remove',id:item.id});await renderKnowledge();});card.append(remove);return card;
+  }));
+  if(!data.entries.length)$('knowledge-items').append(el('p','muted','没有匹配的知识条目。'));
+  $('knowledge-prev').disabled=knowledgeOffset===0;$('knowledge-next').disabled=data.entries.length<50;
+  } finally {knowledgeLoading=false;}
+}
+$('knowledge-save').onclick=action(async()=>{state.config=await api('/api/config',{...state.config,knowledge_enabled:$('knowledge-enabled').checked,knowledge_share:$('knowledge-share').checked});knowledgeDirty=false;toast('知识库设置已保存');await renderKnowledge();});
+$('knowledge-refresh').onclick=action(renderKnowledge);
+$('knowledge-find').onclick=action(async()=>{knowledgeOffset=0;await renderKnowledge();});
+$('knowledge-prev').onclick=action(async()=>{knowledgeOffset=Math.max(0,knowledgeOffset-50);await renderKnowledge();});
+$('knowledge-next').onclick=action(async()=>{knowledgeOffset+=50;await renderKnowledge();});
+for(const [id,command] of [['knowledge-init','initialize'],['knowledge-pause','pause'],['knowledge-resume','resume']])$(id).onclick=action(async()=>{await api('/api/chat-knowledge',{action:command,start:$('knowledge-start').value});await renderKnowledge();});
+$('knowledge-export').onclick=()=>{const blob=new Blob([JSON.stringify(knowledgeRows,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='chat-knowledge.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+setInterval(()=>{if(view==='knowledge')renderKnowledge().catch(()=>{});},3000);

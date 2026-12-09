@@ -5,7 +5,7 @@
   <aside class="sidebar">
     <a class="brand" href="/"><span class="brand-icon">D</span><span>钉小助<small>你的技术回复工作台</small></span></a>
     <div class="nav-label">工作空间</div>
-    <nav><button id="nav-inbox" class="nav active"><span>◫</span>回复审核 <b id="nav-count">0</b></button><button id="nav-settings" class="nav"><span>⚙</span>资料与监听</button></nav>
+    <nav><button id="nav-inbox" class="nav active"><span>◫</span>回复审核 <b id="nav-count">0</b></button><button id="nav-settings" class="nav"><span>⚙</span>资料与监听</button><button id="nav-knowledge" class="nav"><span>▤</span>聊天知识库</button></nav>
     <div class="sidebar-note"><span class="tiny-dot"></span> 由你决定何时发送<p>自动分析代码和文档，草稿留给你审核。每一条回复都需要你的确认。</p></div>
     <div class="account"><div class="avatar">我</div><div id="account-name">个人工作空间</div></div>
   </aside>
@@ -31,6 +31,31 @@
         <section class="inbox"><div class="panel-head"><h2>消息队列</h2><select id="filter" aria-label="筛选任务"><option value="pending">待处理</option><option value="all">全部记录</option><option value="sent">已发送</option></select></div><div id="task-list"></div><p class="list-foot">全部待办与最近 200 条已处理记录</p></section>
         <section id="detail" class="detail"><div class="empty-state"><div class="empty-icon">✓</div><h2>回复之前，先有依据</h2><p>收到群里 @你的消息后，助手会分析相关资料并生成草稿。<br>也可以先试运行一个 Crushie 问题。</p><span class="pill">确认前不会发送任何消息</span></div></section>
       </div>
+    </section>
+    <section id="knowledge-view" hidden>
+      <section class="settings-card">
+        <div class="panel-head"><h2>本地聊天知识库</h2><button id="knowledge-refresh" class="secondary">刷新</button></div>
+        <p>从私聊和群聊整理业务规则、技术方案、解决过程。先在本机筛选，日程、寒暄、通话摘要及已识别的敏感凭据不保存正文。规则筛选可能遗漏或误判，可查看来源并删除。</p>
+        <label class="check"><input type="checkbox" id="knowledge-enabled"> 持续接收全部私聊与群聊，增量整理知识（不触发额外回复提醒）</label>
+        <label class="check"><input type="checkbox" id="knowledge-share"> 允许生成回复时将最多 4 条相关知识片段交给 Codex</label>
+        <p class="muted">知识数据库与筛选处理都在本机；开启 Codex 引用后，相关片段会离开本机。与回复风格记忆独立，不上传整库，不等同于模型训练。</p>
+        <button id="knowledge-save" class="primary">保存知识库设置</button>
+        <p id="knowledge-storage" class="muted"></p>
+      </section>
+      <section class="settings-card">
+        <h2>初始化历史知识</h2>
+        <p>分页导入当前账号允许读取的历史私聊、群聊。可读取范围受钉钉权限、搜索权益及历史保留范围限制，不承诺覆盖已删除或不可访问的记录。只保存筛选后的知识片段和来源。</p>
+        <label>开始日期（默认尝试全部可读取历史）<input id="knowledge-start" type="date" value="1970-01-01"></label>
+        <div class="actions"><button id="knowledge-init" class="primary">初始化知识库</button><button id="knowledge-pause" class="secondary">暂停</button><button id="knowledge-resume" class="secondary">继续 / 重试</button></div>
+        <p id="knowledge-progress" role="status" aria-live="polite"></p>
+      </section>
+      <section class="settings-card">
+        <div class="panel-head"><h2>知识条目与来源</h2><button id="knowledge-export" class="secondary">导出当前搜索页</button></div>
+        <label>搜索知识<input id="knowledge-search" placeholder="例如：退款、接口、配置"></label>
+        <button id="knowledge-find" class="secondary">搜索</button>
+        <div id="knowledge-items"></div>
+        <div class="actions"><button id="knowledge-prev" class="secondary">上一页</button><button id="knowledge-next" class="secondary">下一页</button></div>
+      </section>
     </section>
     <section id="settings-view" hidden>
       <div class="settings-head"><p>配置本地资料与消息来源；提醒设置即时生效，消息来源变更时重新连接。</p><button id="save-settings" class="primary">保存配置</button></div>

@@ -16,6 +16,9 @@ from .account_cache import AccountCache
 from .conversation_cache import ConversationCache
 from .bot_filter import BotFilter
 from .system_messages import system_message_category
+from .chat_knowledge import ChatKnowledge
+from .knowledge_import import KnowledgeImport
+from .dingtalk import prefix, parse_event, PRIVATE_ALL, GROUP_ALL
 from .config import Config
 from .dingtalk import Listener, consume_specs, identity, send_message, conversation_link
 from .store import Conflict, Store
@@ -39,6 +42,9 @@ class Service:
         self.conversation_cache = ConversationCache(lambda task: conversation_link(task), state_dir/'conversation-cache.json')
         self.started = False
         self.bot_filter = BotFilter()
+        self.chat_knowledge = ChatKnowledge(state_dir/'chat-knowledge.db')
+        self.knowledge_import = KnowledgeImport(self.chat_knowledge)
+        self.knowledge_status = '等待增量消息'
         self.token = secrets.token_urlsafe(32)
         self.sender = sender or send_message
         self.analyzer = analyzer or Analyzer()
@@ -94,7 +100,7 @@ class Service:
                 if self.stop_event.is_set():
                     return
                 cfg = self.config.get()
-                if not cfg['listen_at'] and (cfg['private_mode'] == 'off' or
+                if not cfg['knowledge_enabled'] and not cfg['listen_at'] and (cfg['private_mode'] == 'off' or
                     (cfg['private_mode'] == 'contacts' and not cfg['contacts'])):
                     self.connection_error = ''
                     return
@@ -112,6 +118,12 @@ class Service:
                         listener = Listener(name, args, lambda msg, p=profile, me=own: self.receive(msg, p, me))
                         self.listeners.append(listener)
                         listener.start()
+                    if cfg['knowledge_enabled']:
+                        for event,label in [(PRIVATE_ALL,'知识库 · 全部私聊'),(GROUP_ALL,'知识库 · 全部群聊')]:
+                            listener=Listener(label,prefix(cfg['profile'])+['event','consume',event,'--flatten','--format','ndjson'],
+                                lambda msg,p=cfg['profile']: self.receive_knowledge(msg,p),
+                                parser=lambda raw: parse_event(raw,knowledge=True))
+                            self.listeners.append(listener);listener.start()
                 except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
                     self.connection_error = str(exc)[:300]
                     if not self.stop_event.is_set():
@@ -259,6 +271,29 @@ class Service:
             self.conversation_cache.warm(task)
         self.wake.set()
 
+    def receive_knowledge(self, msg, profile):
+        if not self.config.get()['knowledge_enabled']:
+            return
+        result=self.chat_knowledge.ingest(dict(msg,profile=profile))
+        self.knowledge_status={'stored':'已增量保存业务知识','filtered':'已过滤非知识内容','duplicate':'已跳过重复内容'}[result]
+
+    def knowledge_profile(self, fresh=False):
+        try:
+            account=self.account_cache.get(self.config.get()['profile'],fresh=fresh)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            raise ValueError('无法核验知识库所属账号，请检查钉钉授权后重试') from None
+        if not account.get('corp_id') or not account.get('user_id'):
+            raise ValueError('请先登录钉钉并核验账号')
+        return account['corp_id']+':'+account['user_id']
+
+    def knowledge_view(self, query='', offset=0):
+        profile=self.knowledge_profile()
+        job=self.chat_knowledge.job(profile)
+        if job.get('status')=='running' and not (self.knowledge_import.thread and self.knowledge_import.thread.is_alive()):
+            job['status']='paused';self.chat_knowledge.save_job(profile,job)
+        return dict(stats=self.chat_knowledge.stats(profile),job=job,entries=self.chat_knowledge.search(profile,query,offset=offset),
+                    incremental=self.knowledge_status,enabled=self.config.get()['knowledge_enabled'],share=self.config.get()['knowledge_share'])
+
     def sample(self, text):
         if not isinstance(text, str) or not text.strip() or len(text) > 16000:
             raise ValueError('请输入 1～16000 字符的问题')
@@ -307,6 +342,7 @@ class Service:
                 memory_profile = account.get('corp_id', '')+':'+account.get('user_id', '')
                 eligible = account.get('user_id') and task['profile'] in (account.get('corp_id'), memory_profile)
                 cfg['reply_style'] = self.memory.context(dict(task, profile=memory_profile)) if cfg.get('memory_enabled') and eligible else {}
+                cfg['chat_knowledge'] = self.chat_knowledge.context(memory_profile,task['text']) if cfg.get('knowledge_share') and eligible else []
                 result = self.analyzer.analyze(task, cfg, self.store.context(task))
                 if result is None:
                     self.store.needs_project(task['id'])
@@ -362,6 +398,7 @@ class Service:
                 'model_note': '问题及选中的代码片段会发送给 Codex 模型服务进行分析。'}
 
     def stop(self):
+        self.knowledge_import.pause()
         self.started = False
         self.conversation_cache.close()
         self.auth.close()

@@ -3,7 +3,7 @@ import mimetypes
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 from .store import Conflict
 from .directories import choose_directory
@@ -57,6 +57,9 @@ def make_server(service, port=8765):
                     self.respond(200, dict(token=service.token, config=service.config.get(), status=service.status()))
                 elif path == '/api/memory':
                     self.respond(200, service.memory_view())
+                elif path == '/api/chat-knowledge':
+                    query=parse_qs(urlsplit(self.path).query)
+                    self.respond(200, service.knowledge_view(query.get('q',[''])[0],int(query.get('offset',['0'])[0])))
                 elif path == '/api/activity':
                     self.respond(200, service.activity())
                 elif path.startswith('/api/tasks/') and path.endswith('/conversation') and len(path.split('/')) == 5:
@@ -94,9 +97,11 @@ def make_server(service, port=8765):
                 if path == '/api/config':
                     previous = service.config.get()
                     result = service.config.save(data)
+                    if previous['profile'] != result['profile']:
+                        service.knowledge_import.pause()
                     if result['memory_enabled'] and not previous.get('memory_enabled'):
                         service.memory.resume()
-                    if any(previous[key] != result[key] for key in ('profile', 'listen_at', 'private_mode', 'contacts')):
+                    if any(previous[key] != result[key] for key in ('profile', 'listen_at', 'private_mode', 'contacts', 'knowledge_enabled')):
                         service.restart_listeners()
                 elif path == '/api/auth':
                     result = service.auth.cancel() if data.get('action') == 'cancel' else service.auth.start(data.get('action'), service.config.get()['profile'])
@@ -116,6 +121,18 @@ def make_server(service, port=8765):
                     else:
                         raise ValueError('未知记忆操作')
                     result = service.memory_view()
+                elif path == '/api/chat-knowledge':
+                    profile=service.knowledge_profile(fresh=True)
+                    action=data.get('action')
+                    if action in ('initialize','resume'):
+                        service.knowledge_import.start(profile,data.get('start','1970-01-01'),resume=action=='resume')
+                    elif action=='pause':
+                        service.knowledge_import.pause()
+                    elif action=='remove':
+                        service.chat_knowledge.remove(profile,data.get('id',''))
+                    else:
+                        raise ValueError('未知知识库操作')
+                    result=service.knowledge_view()
                 elif path == '/api/reconnect':
                     service.restart_listeners()
                     result = {'ok': True}
