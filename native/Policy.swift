@@ -39,7 +39,7 @@ struct InlineSuggestionLayout {
 // text is click-through, and only the small action strip receives mouse events.
 func inlineSuggestionLayout(editor: CGRect, screen: CGRect) -> InlineSuggestionLayout? {
     guard editor.width >= 280, editor.height >= 50, screen.contains(editor) else {return nil}
-    let actionWidth=min(230,editor.width-32)
+    let actionWidth=min(360,editor.width-100)
     let action=CGRect(x:editor.maxX-actionWidth-8,y:editor.maxY-23,width:actionWidth,height:22)
     let height=editor.height-32
     let text=CGRect(x:editor.minX+8,y:editor.maxY-26-height,width:editor.width-16,height:height)
@@ -68,4 +68,8 @@ struct EnterAdoptionGesture {
         held=true
         return .adopt
     }
+}
+
+func suggestionOverflows(contentHeight: CGFloat, viewportHeight: CGFloat) -> Bool {
+    contentHeight > viewportHeight + 1
 }

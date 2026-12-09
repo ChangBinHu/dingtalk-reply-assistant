@@ -80,12 +80,21 @@ class SuggestionPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+class SuggestionDocument: NSView {
+    override var isFlipped: Bool {true}
+    override var acceptsFirstResponder: Bool {false}
+}
+
 class FloatingAssistant: NSObject, NSApplicationDelegate {
     let panel = SuggestionPanel(contentRect:NSRect(x:0,y:0,width:490,height:116),
                                 styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let actionPanel = SuggestionPanel(contentRect:NSRect(x:0,y:0,width:230,height:22),
                                       styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let suggestion = NSTextField(wrappingLabelWithString:"")
+    let suggestionScroll = NSScrollView()
+    let suggestionDocument = SuggestionDocument()
+    let expand = NSButton(title:"查看完整建议",target:nil,action:nil)
+    var expanded = false
     let adopt = NSButton(title:"采纳到输入框",target:nil,action:nil)
     var statusItem: NSStatusItem!
     var timer: Timer?
@@ -128,7 +137,16 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         suggestion.isBordered=false;suggestion.drawsBackground=false
         suggestion.textColor = .placeholderTextColor;suggestion.font = .systemFont(ofSize:14)
         suggestion.maximumNumberOfLines=0;suggestion.lineBreakMode = .byWordWrapping
-        panel.contentView?.addSubview(suggestion)
+        suggestionScroll.drawsBackground=false;suggestionScroll.borderType = .noBorder
+        suggestionScroll.hasHorizontalScroller=false;suggestionScroll.autohidesScrollers=false
+        suggestionScroll.scrollerStyle = .legacy
+        suggestionScroll.documentView=suggestionDocument
+        suggestionDocument.addSubview(suggestion)
+        panel.contentView?.addSubview(suggestionScroll)
+        expand.bezelStyle = .inline;expand.font = .systemFont(ofSize:11)
+        expand.target=self;expand.action=#selector(toggleExpanded)
+        expand.toolTip="在输入框内滚动查看全文；继续打字会自动退出"
+        actionPanel.contentView?.addSubview(expand)
         adopt.frame=NSRect(x:0,y:0,width:230,height:22)
         adopt.bezelStyle = .inline;adopt.font = .systemFont(ofSize:11)
         adopt.contentTintColor = .secondaryLabelColor
@@ -205,12 +223,21 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         if decision == .pass, type == .keyDown, let observed=NSEvent(cgEvent:event) {observeInteraction(observed)}
         return decision != .pass
     }
+    @objc func toggleExpanded() {
+        guard !adoptionPending, let before=snapshot,let now=currentChat(),
+              now.same(as:before),now.input.isEmpty else {clear("会话或输入内容已变化");return}
+        expanded.toggle()
+        suggestionScroll.contentView.scroll(to:.zero)
+        guard position(now) else {clear("输入框可见空间不足");return}
+        report()
+    }
     func observeInteraction(_ event: NSEvent) {
         guard panel.isVisible, let chat=snapshot, foregroundAllowed() else {return}
         if event.type == .keyDown {
             suppressedChat=chat.fingerprint
             clear("开始输入，已隐藏灰色建议；不会接管键盘")
         } else if event.type == .scrollWheel {
+            if expanded && panel.frame.contains(NSEvent.mouseLocation) {return}
             clear("滚动期间隐藏建议，随后重新定位")
         } else if event.type == .leftMouseDown {
             let point=NSEvent.mouseLocation
@@ -239,7 +266,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     @objc func togglePreview() {preview.toggle();suppressedChat=nil;clear("预览模式已切换");tick()}
     func report() {
         let directory=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/DingCodeAssistant")
-        let value:[String:Any] = ["status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","enterAdoptionAvailable":enterAvailable,"preview":preview]
+        let value:[String:Any] = ["status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","enterAdoptionAvailable":enterAvailable,"expanded":expanded,"preview":preview]
         if let data=try? JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]) {
             let path=directory.appendingPathComponent("floating-status.json")
             try? data.write(to:path,options:.atomic)
@@ -253,6 +280,8 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     }
     func clear(_ reason: String) {
         epoch += 1
+        expanded=false;panel.ignoresMouseEvents=true
+        suggestionScroll.contentView.scroll(to:.zero)
         status=reason;statusItem.button?.toolTip=reason;panel.orderOut(nil);actionPanel.orderOut(nil)
         snapshot=nil;task=nil;adopt.isEnabled=false;report()
     }
@@ -296,6 +325,9 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                       let draft=full.draft,!draft.isEmpty,
                       let now=currentChat(),now.same(as:chat),now.input.isEmpty,
                       self.foregroundAllowed() else {self.clear("草稿或当前会话已变化，重新匹配中");return}
+                if self.task?.id != full.id || self.task?.version != full.version || self.task?.draft != full.draft {
+                    self.expanded=false;self.suggestionScroll.contentView.scroll(to:.zero)
+                }
                 self.task=full;self.snapshot=now
                 self.suggestion.stringValue=draft;self.adopt.title=(self.enterAvailable ? "↵ " : "")+"采纳到\(now.title)的输入框"
                 self.adopt.toolTip="完整建议（采纳仅填入，不发送）：\n"+draft
@@ -310,9 +342,30 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         guard let screen=NSScreen.screens.first(where: { $0.frame.intersects(editor) })?.visibleFrame,
               let layout=inlineSuggestionLayout(editor:editor,screen:screen) else {return false}
         panel.setFrame(layout.text,display:true)
-        suggestion.frame=NSRect(origin:.zero,size:layout.text.size)
+        suggestionScroll.frame=NSRect(origin:.zero,size:layout.text.size)
+        // Measure all text, reserving the scrollbar width even before expansion.
+        let textWidth=max(1,layout.text.width-18)
+        let textHeight=ceil(suggestion.cell?.cellSize(forBounds:NSRect(x:0,y:0,width:textWidth,height:1000000)).height ?? 0)+4
+        let overflow=suggestionOverflows(contentHeight:textHeight,viewportHeight:layout.text.height)
+        if !overflow {expanded=false}
+        suggestionScroll.hasVerticalScroller=expanded
+        suggestionScroll.tile()
+        let oldOffset=suggestionScroll.contentView.bounds.origin.y
+        suggestionDocument.frame=NSRect(x:0,y:0,width:suggestionScroll.contentSize.width,height:max(textHeight,layout.text.height))
+        suggestion.frame=NSRect(x:0,y:0,width:textWidth,height:textHeight)
+        suggestionScroll.contentView.scroll(to:NSPoint(x:0,y:expanded ? min(oldOffset,max(0,textHeight-layout.text.height)) : 0))
+        suggestionScroll.reflectScrolledClipView(suggestionScroll.contentView)
+        panel.ignoresMouseEvents = !expanded
+        expand.isHidden = !overflow
+        expand.title=expanded ? "收起完整建议" : "查看完整建议"
+        expand.isEnabled = !adoptionPending
         actionPanel.setFrame(layout.action,display:true)
-        adopt.frame=NSRect(origin:.zero,size:layout.action.size)
+        let expandWidth: CGFloat=overflow ? 108 : 0
+        expand.frame=NSRect(x:0,y:0,width:expandWidth,height:layout.action.height)
+        adopt.frame=NSRect(x:expandWidth,y:0,width:layout.action.width-expandWidth,height:layout.action.height)
+        if !preview {
+            adopt.title=(enterAvailable ? "↵ " : "")+(adopt.frame.width < 170 ? "采纳" : "采纳到\(chat.title)的输入框")
+        }
         return true
     }
     func request(_ path: String, completion:@escaping(Data?)->Void) {

@@ -36,6 +36,8 @@ import CoreGraphics
     assert(enter.handle(down:false, repeatKey:false, eligible:false, pending:false, plain:true) == .consume)
     assert(enter.handle(down:true, repeatKey:false, eligible:false, pending:false, plain:true) == .pass)
     assert(enter.handle(down:true, repeatKey:true, eligible:true, pending:false, plain:true) == .pass)
+    assert(suggestionOverflows(contentHeight:200, viewportHeight:60))
+    assert(!suggestionOverflows(contentHeight:60, viewportHeight:60))
     let screen=CGRect(x:-1500,y:-300,width:1500,height:1000)
     let editor=CGRect(x:-1000,y:-200,width:550,height:150)
     let layout=inlineSuggestionLayout(editor:editor,screen:screen)!
