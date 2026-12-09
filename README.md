@@ -13,7 +13,7 @@
 需要 Python 3.10+、`dws`、`codex` 和 Git。已在 macOS / Python 3.14 环境验证。无需安装 Python 依赖或数据库。
 
 ```bash
-cd dingtalk-code-assistant
+cd dingtalk-reply-assistant
 dws auth status --format json
 codex login status
 python3 -m assistant_app
