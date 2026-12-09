@@ -232,11 +232,16 @@ class Analyzer:
                 'forced_project': project['id'] if project else ''}, ensure_ascii=False), ROUTE_SCHEMA)
         if project is None:
             confidence = planning.get('confidence')
-            if not isinstance(confidence, (float, int)) or confidence < .7:
-                return None
-            project = next((p for p in projects if p['id'] == planning.get('project_id')), None)
+            if isinstance(confidence, (float, int)) and .7 <= confidence <= 1:
+                project = next((p for p in projects if p['id'] == planning.get('project_id')), None)
         if project is None:
-            return None
+            return '', {
+                'summary': '信息不足，已生成补充问题的回复草稿',
+                'analysis': '根据当前消息及已有上下文，无法可靠确定相关项目。尚未检索代码，不作故障结论；可先审核补充问题的草稿，也可选择项目重新分析。',
+                'uncertainties': ['需要具体问题、相关产品或功能，以及期望的处理方式'],
+                'reply': '你希望我具体帮忙看什么问题？方便补充一下相关产品或功能、遇到的现象，以及希望我协助处理的事项吗？',
+                'evidence': [],
+            }, {'basis': '未选择项目，未检索代码'}
         keywords = planning.get('keywords', [])
         if not isinstance(keywords, list):
             raise ValueError('模型返回了错误的检索词格式')

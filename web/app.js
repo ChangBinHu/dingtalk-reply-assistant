@@ -67,9 +67,11 @@ function renderDetail() {
     body.append(refs);
     if(t.analysis.uncertainties?.length) body.append(el('div','uncertainties','仍需核实：\n'+t.analysis.uncertainties.join('\n')));
     const snap=t.snapshot;
+    if(snap.path) {
     body.append(el('p','muted','本地代码 · '+(snap.branch||'未知分支')+' · '+(snap.commit?.slice(0,9)||'无提交信息')+(snap.dirty?' · 含未提交改动':'')+'。不代表线上部署版本。'));
     const excerpts=el('details'); excerpts.append(el('summary','','查看检索到的代码片段'));
     for(const x of snap.excerpts||[])excerpts.append(el('h3','',x.path),el('pre','',x.code)); body.append(excerpts);
+    } else { body.append(el('p','muted',snap.basis||'未检索代码')); }
   }
   if(t.draft) {
     const area=el('div','draft-area'); area.append(el('div','section-label','回复草稿 · 可修改后发送'));

@@ -19,11 +19,15 @@ class FakeModel:
 
 
 class AnalyzerTests(unittest.TestCase):
-    def test_ambiguous_routing_needs_human_selection(self):
+    def test_ambiguous_routing_produces_clarification_without_code(self):
         task = dict(project_id='', text='帮我看看异常')
         config = dict(projects=[dict(id='a', name='项目甲', description='聊天', keywords=['聊天'], path='/tmp')])
         result = Analyzer(FakeModel(dict(project_id='', confidence=.1, keywords=[]))).analyze(task, config, [])
-        self.assertIsNone(result)
+        self.assertIsNotNone(result)
+        self.assertEqual(result[0], "")
+        self.assertTrue(result[1]["reply"])
+        self.assertEqual(result[1]["evidence"], [])
+        self.assertEqual(result[2]["basis"], "未选择项目，未检索代码")
 
     def test_citations_outside_evidence_are_removed(self):
         with tempfile.TemporaryDirectory() as temp:
