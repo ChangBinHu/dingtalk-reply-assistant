@@ -95,6 +95,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     let suggestionDocument = SuggestionDocument()
     let expand = NSButton(title:"查看完整建议",target:nil,action:nil)
     var expanded = false
+    var expansionPreference: Bool?
     var validation: [String:Any] = [:]
     let adopt = NSButton(title:"采纳到输入框",target:nil,action:nil)
     var statusItem: NSStatusItem!
@@ -227,6 +228,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     @objc func toggleExpanded() {
         guard !adoptionPending, let before=snapshot,let now=currentChat(),
               now.same(as:before),now.input.isEmpty else {clear("会话或输入内容已变化");return}
+        expansionPreference = !expanded
         expanded.toggle()
         suggestionScroll.contentView.scroll(to:.zero)
         guard position(now) else {clear("输入框可见空间不足");return}
@@ -288,7 +290,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     }
     func clear(_ reason: String) {
         epoch += 1
-        expanded=false;panel.ignoresMouseEvents=true
+        expanded=false;expansionPreference=nil;panel.ignoresMouseEvents=true
         suggestionScroll.contentView.scroll(to:.zero)
         status=reason;statusItem.button?.toolTip=reason;panel.orderOut(nil);actionPanel.orderOut(nil)
         snapshot=nil;task=nil;adopt.isEnabled=false;report()
@@ -334,7 +336,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                       let now=currentChat(),now.same(as:chat),now.input.isEmpty,
                       self.foregroundAllowed() else {self.clear("草稿或当前会话已变化，重新匹配中");return}
                 if self.task?.id != full.id || self.task?.version != full.version || self.task?.draft != full.draft {
-                    self.expanded=false;self.suggestionScroll.contentView.scroll(to:.zero)
+                    self.expanded=false;self.expansionPreference=nil;self.suggestionScroll.contentView.scroll(to:.zero)
                 }
                 self.task=full;self.snapshot=now
                 self.suggestion.stringValue=draft;self.adopt.title=(self.enterAvailable ? "↵ " : "")+"采纳到\(now.title)的输入框"
@@ -355,7 +357,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         let textWidth=max(1,layout.text.width-18)
         let textHeight=ceil(suggestion.cell?.cellSize(forBounds:NSRect(x:0,y:0,width:textWidth,height:1000000)).height ?? 0)+4
         let overflow=suggestionOverflows(contentHeight:textHeight,viewportHeight:layout.text.height)
-        if !overflow {expanded=false}
+        expanded=shouldExpandSuggestion(overflow:overflow,preference:expansionPreference)
         suggestionScroll.hasVerticalScroller=expanded
         suggestionScroll.tile()
         let oldOffset=suggestionScroll.contentView.bounds.origin.y

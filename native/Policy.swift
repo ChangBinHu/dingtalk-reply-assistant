@@ -73,3 +73,7 @@ struct EnterAdoptionGesture {
 func suggestionOverflows(contentHeight: CGFloat, viewportHeight: CGFloat) -> Bool {
     contentHeight > viewportHeight + 1
 }
+
+func shouldExpandSuggestion(overflow: Bool, preference: Bool?) -> Bool {
+    overflow && (preference ?? true)
+}
