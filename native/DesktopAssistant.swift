@@ -22,7 +22,9 @@ private struct ActivityItem: Decodable {
 // Original vector mascot: no remote assets or additional permissions.
 private class AssistantAvatar: NSView {
     var working = false
-    var onDoubleClick: (() -> Void)?
+    var onDoubleClick: (() -> Void)? = {
+        NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765")!)
+    }
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {onDoubleClick?()} else {super.mouseDown(with:event)}
     }
@@ -201,8 +203,7 @@ final class DesktopAssistant: NSObject {
             compact=true
             panel.setFrame(NSRect(origin:origin,size:NSSize(width:70,height:88)),display:true)
             let avatar=AssistantAvatar(frame:NSRect(x:0,y:0,width:70,height:88))
-            avatar.toolTip=hiddenCount>0 ? "暂无新提醒，双击恢复已隐藏的提醒；拖动可移动" : "暂无新提醒；拖动可移动"
-            avatar.onDoubleClick={ [weak self] in self?.restoreReminders() }
+            avatar.toolTip="双击打开管理后台；拖动可移动"
             let menu=NSMenu()
             if hiddenCount>0 {
                 let restore=NSMenuItem(title:"恢复已隐藏的提醒",action:#selector(restoreReminders),keyEquivalent:"")
@@ -228,6 +229,7 @@ final class DesktopAssistant: NSObject {
         root.addSubview(card)
         if next.show_avatar {
             let avatar=AssistantAvatar(frame:NSRect(x:265,y:height-88,width:70,height:86))
+            avatar.toolTip="双击打开管理后台；拖动可移动"
             avatar.working=next.items.contains{$0.status == "analyzing"};root.addSubview(avatar)
         }
         let top=card.bounds.height
