@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>钉钉代码助手 · 待你确认</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/"><span class="brand-icon">D</span><span>钉钉代码助手<small>你的技术回复工作台</small></span></a>
+    <div class="nav-label">工作空间</div>
+    <nav><button id="nav-inbox" class="nav active"><span>◫</span>回复审核 <b id="nav-count">0</b></button><button id="nav-settings" class="nav"><span>⚙</span>项目与监听</button></nav>
+    <div class="sidebar-note"><span class="tiny-dot"></span> 由你决定何时发送<p>自动分析代码，草稿留给你审核。每一条回复都需要你的确认。</p></div>
+    <div class="account"><div class="avatar">我</div><div id="account-name">本地工作空间<small>仅在本机访问</small></div></div>
+  </aside>
+  <main>
+    <header><div><div class="eyebrow">PERSONAL SUPPORT DESK</div><h1 id="page-title">回复审核</h1><p id="page-subtitle">让代码提供依据，让你掌握最后一句话。</p></div><button id="sample-open" class="secondary">＋ 试运行一个问题</button></header>
+    <div id="connection-banner" class="notice" role="status" hidden></div>
+    <section id="inbox-view">
+      <p id="coverage" class="muted"></p>
+      <div class="stats"><div><span>等待审核</span><strong id="count-review">0</strong><small>检查草稿，确认后发送</small></div><div><span>正在处理</span><strong id="count-working">0</strong><small>匹配项目并分析代码</small></div><div><span>已发送</span><strong id="count-sent">0</strong><small>经你确认的回复</small></div></div>
+      <div class="workbench">
+        <section class="inbox"><div class="panel-head"><h2>消息队列</h2><select id="filter" aria-label="筛选任务"><option value="pending">待处理</option><option value="all">全部记录</option><option value="sent">已发送</option></select></div><div id="task-list"></div><p class="list-foot">全部待办与最近 200 条已处理记录</p></section>
+        <section id="detail" class="detail"><div class="empty-state"><div class="empty-icon">✓</div><h2>回复之前，先有依据</h2><p>收到群里 @你的消息后，助手会分析代码并生成草稿。<br>也可以先试运行一个 Crushie 问题。</p><span class="pill">确认前不会发送任何消息</span></div></section>
+      </div>
+    </section>
+    <section id="settings-view" hidden>
+      <div class="settings-head"><p>配置本地项目与消息来源，保存后自动重新连接。</p><button id="save-settings" class="primary">保存配置</button></div>
+      <section class="settings-card"><div class="panel-head"><h2>消息监听</h2><button id="reconnect" class="secondary small">重新连接</button></div><label class="check"><input type="checkbox" id="listen-at"> 监听所有群里 @我的消息</label><label class="check"><input type="checkbox" id="notifications"> 草稿生成后显示桌面通知</label><div class="notice">当前连接器仅支持指定联系人私聊，尚不支持“任何人私聊”。不填写联系人时，只监听群里 @你的消息。</div><div id="listeners" class="listeners"></div><div class="two-fields"><label>组织 profile / corpId（可选）<input id="profile" placeholder="留空使用当前钉钉组织"></label><label>Codex 模型（可选）<input id="model" placeholder="留空使用 Codex 默认模型"></label></div><p class="muted">问题与检索到的代码片段会交给你的 Codex 模型服务分析。电脑需保持运行和联网。</p></section>
+      <section class="settings-card"><div class="panel-head"><div><h2>本地项目</h2><p>根据名称、业务描述及关键词自动匹配；不明确时交给你选择。</p></div><button id="add-project" class="secondary small">＋ 添加项目</button></div><div id="projects"></div></section>
+      <section class="settings-card"><div class="panel-head"><div><h2>私聊联系人</h2><p>填写经过钉钉查询确认的 userId，可随时添加或移除。</p></div><button id="add-contact" class="secondary small">＋ 添加联系人</button></div><div id="contacts"></div><p id="no-contacts" class="muted">尚未配置联系人，私聊监听未启用。</p></section>
+    </section>
+  </main>
+  <dialog id="sample-dialog"><form id="sample-form"><div class="eyebrow">LOCAL PREVIEW</div><h2>试运行一个问题</h2><p>用真实本地代码生成分析和草稿。试运行消息不能发送到钉钉。</p><label>问题描述<textarea id="sample-text" rows="5" required>Crushie 为什么旧版本的聊天列表看不到故事会话？</textarea></label><div class="actions"><button type="button" id="sample-cancel" class="secondary">取消</button><button class="primary" type="submit">开始分析</button></div></form></dialog>
+  <dialog id="send-dialog"><div class="eyebrow">FINAL REVIEW</div><h2>确认发送这条回复？</h2><p id="send-target"></p><pre id="send-preview" class="reply-preview"></pre><p class="muted">点击下方按钮后，将以你的钉钉身份发送。</p><div class="actions"><button id="send-cancel" class="secondary">返回修改</button><button id="send-confirm" class="primary">确认并发送</button></div></dialog>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body></html>

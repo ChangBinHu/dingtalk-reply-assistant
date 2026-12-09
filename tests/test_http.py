@@ -1,0 +1,89 @@
+import http.client
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from assistant_app.server import make_server
+from assistant_app.service import Service
+
+
+class HttpTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.sent = []
+        self.service = Service(Path(self.temp.name), sender=lambda task: self.sent.append(task) or 'ok')
+        self.http = make_server(self.service, 0)
+        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.http.server_port
+
+    def tearDown(self):
+        self.http.shutdown()
+        self.http.server_close()
+        self.thread.join()
+        self.temp.cleanup()
+
+    def request(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port)
+        conn.request(method, path, json.dumps(body) if body is not None else None, headers or {})
+        response = conn.getresponse()
+        data = response.read()
+        conn.close()
+        return response.status, json.loads(data) if data else None
+
+    def headers(self):
+        return {'Content-Type': 'application/json', 'X-Assistant-Token': self.service.token,
+                'Origin': f'http://127.0.0.1:{self.port}'}
+
+    def test_cross_origin_and_missing_token_cannot_mutate(self):
+        code, _ = self.request('POST', '/api/sample', {'text': '测试'})
+        self.assertEqual(code, 403)
+        headers = self.headers()
+        headers['Origin'] = 'https://evil.example'
+        code, _ = self.request('POST', '/api/sample', {'text': '测试'}, headers)
+        self.assertEqual(code, 403)
+
+    def test_dns_rebinding_host_is_rejected(self):
+        code, _ = self.request('GET', '/api/state', headers={'Host': 'evil.example'})
+        self.assertEqual(code, 403)
+
+    def test_approval_sends_only_stored_target_and_exact_draft(self):
+        task = self.service.store.ingest(dict(key='real', kind='group', target='original-group',
+                                             sender='同事', text='问题', source='live', profile='test-corp'))
+        self.service.store.start_analysis(task['id'], 'crushie')
+        task = self.service.store.finish_analysis(task['id'], {'reply': '已审核文字'}, {})
+        path = '/api/tasks/'+task['id']+'/send'
+        code, _ = self.request('POST', path, {'version': task['version'], 'confirmed': False}, self.headers())
+        self.assertEqual(code, 409)
+        self.assertFalse(self.sent)
+        code, _ = self.request('POST', path, {'version': task['version'], 'confirmed': True, 'target': 'attacker'}, self.headers())
+        self.assertEqual(code, 200)
+        self.assertEqual(self.sent[0]['target'], 'original-group')
+        self.assertEqual(self.sent[0]['draft'], '已审核文字')
+        code, _ = self.request('POST', path, {'version': task['version'], 'confirmed': True}, self.headers())
+        self.assertEqual(code, 409)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_sample_is_created_but_never_sendable(self):
+        code, data = self.request('POST', '/api/sample', {'text': 'Crushie 故事聊天列表'}, self.headers())
+        self.assertEqual(code, 200)
+        self.assertEqual(data['source'], 'sample')
+        self.assertFalse(self.sent)
+
+    def test_send_timeout_stays_uncertain(self):
+        def fail(_):
+            raise TimeoutError('no reply')
+        self.service.sender = fail
+        task = self.service.store.ingest(dict(key='real', kind='private', target='user1', sender='同事', text='问题', source='live'))
+        self.service.store.start_analysis(task['id'], 'crushie')
+        task = self.service.store.finish_analysis(task['id'], {'reply': '你好'}, {})
+        code, result = self.request('POST', '/api/tasks/'+task['id']+'/send',
+                                   {'version': task['version'], 'confirmed': True}, self.headers())
+        self.assertEqual(code, 200)
+        self.assertEqual(result['status'], 'send_unknown')
+
+
+if __name__ == '__main__':
+    unittest.main()

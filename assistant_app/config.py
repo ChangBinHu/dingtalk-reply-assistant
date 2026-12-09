@@ -1,0 +1,89 @@
+import copy
+import json
+import os
+import re
+import threading
+from pathlib import Path
+
+
+DEFAULT = {
+    'profile': '', 'listen_at': True, 'private_mode': 'contacts', 'contacts': [],
+    'notifications': True, 'model': '',
+    'projects': [{'id': 'crushie', 'name': 'Crushie',
+                  'path': '/Users/zyb/projects/crushie',
+                  'description': 'AI 角色陪伴聊天平台，角色、故事、消息、记忆、订阅和宝石。Go / Gin / GORM。',
+                  'keywords': ['crushie', '角色', '故事', '宝石', '聊天', '记忆', '订阅']}],
+}
+
+
+def validate_config(value):
+    if not isinstance(value, dict):
+        raise ValueError('配置必须为 JSON 对象')
+    unknown = set(value)-set(DEFAULT)
+    if unknown:
+        raise ValueError('未知配置字段: '+', '.join(sorted(unknown)))
+    cfg = copy.deepcopy(DEFAULT)
+    cfg.update(value)
+    if cfg['private_mode'] != 'contacts':
+        raise ValueError('当前 dws 仅支持指定联系人私聊，不能开启所有人私聊监听')
+    for field in ('profile', 'model'):
+        if not isinstance(cfg[field], str) or len(cfg[field]) > 200 or '\x00' in cfg[field]:
+            raise ValueError(f'{field} 格式不正确')
+    if ',' in cfg['profile']:
+        raise ValueError('每个实例只能选择一个组织')
+    for field in ('listen_at', 'notifications'):
+        if type(cfg[field]) is not bool:
+            raise ValueError(f'{field} 必须为布尔值')
+    if not isinstance(cfg['projects'], list) or not 1 <= len(cfg['projects']) <= 30:
+        raise ValueError('请配置 1～30 个项目')
+    ids = set()
+    for project in cfg['projects']:
+        if not isinstance(project, dict) or set(project) != {'id', 'name', 'path', 'description', 'keywords'}:
+            raise ValueError('项目需要 id/name/path/description/keywords 字段')
+        if not isinstance(project['id'], str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,60}', project['id']) or project['id'] in ids:
+            raise ValueError('项目 ID 必须唯一且仅包含字母数字、下划线或短横线')
+        ids.add(project['id'])
+        if not isinstance(project['name'], str) or not project['name'].strip():
+            raise ValueError('项目名称不能为空')
+        if not isinstance(project['description'], str) or len(project['description']) > 3000:
+            raise ValueError('项目描述不能超过 3000 字符')
+        if not isinstance(project['path'], str) or not Path(project['path']).expanduser().is_dir():
+            raise ValueError('项目目录不存在: '+str(project['path']))
+        project['path'] = str(Path(project['path']).expanduser().resolve())
+        if not isinstance(project['keywords'], list) or len(project['keywords']) > 50 or any(not isinstance(x, str) or not x.strip() or len(x) > 100 for x in project['keywords']):
+            raise ValueError('keywords 必须是最多 50 个非空关键词')
+    if not isinstance(cfg['contacts'], list) or len(cfg['contacts']) > 30:
+        raise ValueError('联系人最多支持 30 位')
+    ids = set()
+    for contact in cfg['contacts']:
+        if not isinstance(contact, dict) or set(contact) != {'user_id', 'name'}:
+            raise ValueError('联系人需要 user_id 和 name')
+        if not isinstance(contact['user_id'], str) or not re.fullmatch(r'[\w.-]{1,128}', contact['user_id']) or contact['user_id'] in ids:
+            raise ValueError('联系人 user_id 无效或重复，请使用 dws 查询到的真实 ID')
+        if not isinstance(contact['name'], str) or not contact['name'].strip():
+            raise ValueError('联系人名称不能为空')
+        ids.add(contact['user_id'])
+    return cfg
+
+
+class Config:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.lock = threading.RLock()
+        self.value = validate_config(json.loads(self.path.read_text()) if self.path.exists() else DEFAULT)
+        if not self.path.exists():
+            self.save(self.value)
+
+    def get(self):
+        with self.lock:
+            return copy.deepcopy(self.value)
+
+    def save(self, value):
+        cfg = validate_config(value)
+        with self.lock:
+            tmp = self.path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2)+'\n')
+            os.chmod(tmp, 0o600)
+            tmp.replace(self.path)
+            self.value = cfg
+        return self.get()

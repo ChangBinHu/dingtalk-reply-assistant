@@ -1,0 +1,124 @@
+import json
+import mimetypes
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .store import Conflict
+
+
+WEB = Path(__file__).resolve().parent.parent/'web'
+
+
+def make_server(service, port=8765):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = 'DingCode/1'
+
+        def log_message(self, *_):
+            pass  # Never log incoming message bodies or session tokens.
+
+        def respond(self, code, value, content_type='application/json; charset=utf-8'):
+            data = json.dumps(value, ensure_ascii=False).encode() if not isinstance(value, bytes) else value
+            self.send_response(code)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def authorized(self, write=False):
+            hosts = {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}
+            if self.headers.get('Host') not in hosts:
+                return False
+            origin = self.headers.get('Origin')
+            if origin and origin not in {f'http://{h}' for h in hosts}:
+                return False
+            if write:
+                return secrets.compare_digest(self.headers.get('X-Assistant-Token', ''), service.token)
+            return True
+
+        def do_GET(self):
+            if not self.authorized():
+                self.respond(403, {'error': '仅允许本地审核页面访问'})
+                return
+            path = urlsplit(self.path).path
+            try:
+                if path == '/api/state':
+                    self.respond(200, dict(token=service.token, config=service.config.get(), status=service.status()))
+                elif path == '/api/tasks':
+                    tasks = [{k: v for k, v in t.items() if k not in ('analysis', 'snapshot', 'draft', 'receipt')}
+                             for t in service.store.list()]
+                    self.respond(200, tasks)
+                elif path.startswith('/api/tasks/') and len(path.split('/')) == 4:
+                    self.respond(200, service.store.get(path.rsplit('/', 1)[1]))
+                elif path in ('/', '/app.js', '/style.css'):
+                    file = WEB/('index.html' if path == '/' else path[1:])
+                    self.respond(200, file.read_bytes(), (mimetypes.guess_type(str(file))[0] or 'text/plain')+'; charset=utf-8')
+                else:
+                    self.respond(404, {'error': '未找到页面'})
+            except KeyError:
+                self.respond(404, {'error': '任务不存在'})
+
+        def do_POST(self):
+            if not self.authorized(write=True):
+                self.respond(403, {'error': '页面认证失败，请刷新本地页面'})
+                return
+            try:
+                if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+                    raise ValueError('请求需要 JSON 格式')
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 200000:
+                    raise ValueError('请求大小无效')
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('请求必须是对象')
+                path = urlsplit(self.path).path
+                if path == '/api/config':
+                    result = service.config.save(data)
+                    service.restart_listeners()
+                elif path == '/api/reconnect':
+                    service.restart_listeners()
+                    result = {'ok': True}
+                elif path == '/api/sample':
+                    result = service.sample(data.get('text'))
+                elif path.startswith('/api/tasks/'):
+                    parts = path.split('/')
+                    if len(parts) != 5:
+                        raise KeyError()
+                    task_id, action = parts[3:]
+                    version = data.get('version')
+                    if type(version) is not int:
+                        raise ValueError('缺少审核版本，请刷新页面')
+                    if action == 'draft':
+                        result = service.store.edit_draft(task_id, version, data.get('text'))
+                    elif action == 'send':
+                        result = service.approve(task_id, version, data.get('confirmed'))
+                    elif action == 'dismiss':
+                        result = service.store.dismiss(task_id, version)
+                    elif action == 'analyze':
+                        project_id = data.get('project_id', '')
+                        if project_id not in {'', *(p['id'] for p in service.config.get()['projects'])}:
+                            raise ValueError('请选择已配置的项目')
+                        result = service.store.requeue(task_id, version, project_id)
+                        service.wake.set()
+                    else:
+                        raise KeyError()
+                else:
+                    raise KeyError()
+                self.respond(200, result)
+            except Conflict as exc:
+                self.respond(409, {'error': str(exc)})
+            except (ValueError, TypeError) as exc:
+                self.respond(400, {'error': str(exc)})
+            except KeyError:
+                self.respond(404, {'error': '任务或操作不存在'})
+            except Exception:
+                self.respond(500, {'error': '本地服务处理失败，请刷新后查看任务状态'})
+
+    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server.daemon_threads = True
+    return server

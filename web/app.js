@@ -1,0 +1,137 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const labels = {queued:'排队中',analyzing:'分析中',needs_project:'待选项目',review:'待审核',sent:'已发送',sending:'发送中',send_unknown:'待核实发送',failed:'分析失败',dismissed:'已忽略'};
+let state, tasks = [], current = null, selected = null, filter = 'pending', view = 'inbox', dirty = false, prepared = null, polling = false;
+function el(tag, className, text) { const node = document.createElement(tag); if(className) node.className = className; if(text !== undefined) node.textContent = text; return node; }
+function toast(text) { $('toast').textContent = text; $('toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => $('toast').hidden = true, 5000); }
+async function api(path, body) {
+  const options = body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json','X-Assistant-Token':state.token},body:JSON.stringify(body)};
+  const response = await fetch(path, options); const value = await response.json();
+  if(!response.ok) throw new Error(value.error || '请求失败'); return value;
+}
+function action(fn) { return async event => { const button = event.currentTarget; button.disabled = true; try { await fn(event); } catch(e) { toast(e.message); } finally { button.disabled = false; } }; }
+function badge(status) { return el('span','badge '+status,labels[status] || status); }
+function time(value) { return new Date(value*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}); }
+function setView(next) {
+  view = next; $('inbox-view').hidden = next !== 'inbox'; $('settings-view').hidden = next !== 'settings';
+  $('nav-inbox').classList.toggle('active',next==='inbox'); $('nav-settings').classList.toggle('active',next==='settings');
+  $('page-title').textContent = next==='inbox' ? '回复审核' : '项目与监听';
+  $('page-subtitle').textContent = next==='inbox' ? '让代码提供依据，让你掌握最后一句话。' : '把消息与本地项目连接起来。';
+  if(next==='settings') renderSettings();
+}
+function renderStatus() {
+  const status = state.status, identity = status.identity;
+  $('account-name').replaceChildren(document.createTextNode(identity.user_name || '本地工作空间'),el('small','',identity.corp_name || '仅在本机访问'));
+  const errors = status.listeners.filter(x=>x.error).map(x=>x.error);
+  const connecting = status.listeners.some(x=>x.state!=='listening');
+  const at=status.listeners.find(x=>x.name==='全部群 @我');
+  $('coverage').textContent='群 @我：'+(at?.state==='listening'?'监听中':state.config.listen_at?'等待连接':'已关闭')+' · 私聊：'+(state.config.contacts.length?'已配置 '+state.config.contacts.length+' 位联系人':'未配置')+'（当前不支持全量私聊）';
+  const banner = status.connection_error || errors[0] || (connecting ? '正在连接钉钉消息流，请稍候…' : '');
+  $('connection-banner').textContent = banner; $('connection-banner').hidden = !banner;
+  $('listeners').replaceChildren(...status.listeners.map(item => {
+    const row=el('div','listener',item.name); row.append(el('b','',item.state==='listening'?'监听中':item.state==='stopped'?'已停止':'连接中'));
+    if(item.received) row.append(document.createTextNode(' · 已接收 '+item.received+' 条')); return row;
+  }));
+}
+function renderList() {
+  $('count-review').textContent = tasks.filter(t=>t.status==='review').length;
+  $('count-working').textContent = tasks.filter(t=>['queued','analyzing'].includes(t.status)).length;
+  $('count-sent').textContent = tasks.filter(t=>t.status==='sent').length;
+  $('nav-count').textContent = tasks.filter(t=>!['sent','dismissed'].includes(t.status)).length;
+  const shown = tasks.filter(t=>filter==='all'||(filter==='sent'?t.status==='sent':!['sent','dismissed'].includes(t.status)));
+  $('task-list').replaceChildren(...shown.map(task=> {
+    const button=el('button','task'+(selected===task.id?' selected':''));
+    const top=el('div','task-top'); top.append(el('span','task-name',task.sender),badge(task.status));
+    const bottom=el('div','task-bottom'); bottom.append(el('span','',task.source==='sample'?'本地试运行':task.kind==='group'?'群里 @我':'私聊'),el('span','',time(task.created)));
+    button.append(top,el('div','task-text',task.text),bottom);
+    button.onclick=action(async()=>{if(dirty&&!confirm('当前草稿尚未保存，切换后放弃修改？'))return; dirty=false; await selectTask(task.id);}); return button;
+  }));
+  if(!shown.length) { const empty=el('div','empty-state'); empty.append(el('p','','暂时没有待处理消息')); $('task-list').append(empty); }
+}
+async function selectTask(id) { current=await api('/api/tasks/'+id); selected=id; dirty=false; renderList(); renderDetail(); }
+function section(label, content) { const node=el('div'); node.append(el('div','section-label',label),content); return node; }
+function renderDetail() {
+  if(!current)return;
+  const t=current, detail=$('detail'); detail.replaceChildren();
+  const head=el('div','detail-header'), title=el('div'); title.append(el('h2','',t.sender),el('small','',(t.source==='sample'?'本地试运行 · 不会发送':t.kind==='group'?'群里 @我':'私聊')+' · '+time(t.created))); head.append(title,badge(t.status));
+  const body=el('div','detail-body'); body.append(section('原始问题',el('div','original',t.text)));
+  if(t.error)body.append(el('div','notice',t.error));
+  const project=state.config.projects.find(p=>p.id===t.project_id);
+  if(t.status==='analyzing'||t.status==='queued')body.append(el('p','muted','正在匹配项目并分析本地代码，通常需要 1～3 分钟。你可以离开页面，任务会继续处理。'));
+  if(t.analysis.summary) {
+    body.append(section('分析结论'+(project?' · '+project.name:''),el('h3','',t.analysis.summary)));
+    body.append(el('div','analysis-text',t.analysis.analysis||''));
+    const refs=el('div','evidence-list');
+    for(const ref of t.analysis.evidence||[]) { const item=el('div','evidence-item'); item.append(el('code','',ref.path+':'+ref.line),el('p','',ref.reason)); refs.append(item); }
+    body.append(refs);
+    if(t.analysis.uncertainties?.length) body.append(el('div','uncertainties','仍需核实：\n'+t.analysis.uncertainties.join('\n')));
+    const snap=t.snapshot;
+    body.append(el('p','muted','本地代码 · '+(snap.branch||'未知分支')+' · '+(snap.commit?.slice(0,9)||'无提交信息')+(snap.dirty?' · 含未提交改动':'')+'。不代表线上部署版本。'));
+    const excerpts=el('details'); excerpts.append(el('summary','','查看检索到的代码片段'));
+    for(const x of snap.excerpts||[])excerpts.append(el('h3','',x.path),el('pre','',x.code)); body.append(excerpts);
+  }
+  if(t.draft) {
+    const area=el('div','draft-area'); area.append(el('div','section-label','回复草稿 · 可修改后发送'));
+    const input=el('textarea'); input.id='draft-input'; input.value=t.draft; input.setAttribute('aria-label','回复草稿'); input.disabled=t.status!=='review'; input.oninput=()=>dirty=true; area.append(input);
+    const actions=el('div','actions');
+    if(t.status==='review') {
+      const save=el('button','secondary push-left','保存草稿'); save.onclick=action(saveDraft);
+      const send=el('button','primary',t.source==='sample'?'试运行不可发送':'审核并发送'); send.disabled=t.source==='sample';
+      send.onclick=action(async()=>{ await saveDraft(); prepared={id:current.id,version:current.version}; $('send-target').textContent=(current.kind==='group'?'群聊':'私聊')+' · '+current.sender+' · 目标 '+current.target; $('send-preview').textContent=current.draft; $('send-dialog').showModal(); }); actions.append(save,send);
+    }
+    area.append(actions); body.append(area);
+  }
+  if(['review','failed','needs_project','queued'].includes(t.status)) {
+    const row=el('div','actions'), select=el('select'); select.setAttribute('aria-label','选择分析项目');
+    const automatic=el('option','','自动匹配项目'); automatic.value=''; select.append(automatic);
+    for(const p of state.config.projects){const option=el('option','',p.name);option.value=p.id;select.append(option);}select.value=t.project_id;
+    const analyze=el('button','secondary','重新分析'); analyze.onclick=action(async()=>{if(dirty&&!confirm('重新分析将覆盖未保存的草稿，继续？'))return;current=await api('/api/tasks/'+t.id+'/analyze',{version:t.version,project_id:select.value});dirty=false;renderDetail();await refresh();}); row.append(select,analyze);body.append(row);
+  }
+  if(['review','failed','needs_project','queued','analyzing'].includes(t.status)) {
+    const actions=el('div','actions'), dismiss=el('button','danger','忽略这条消息'); dismiss.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/dismiss',{version:t.version});dirty=false;renderDetail();await refresh();});actions.append(dismiss);body.append(actions);
+  }
+  detail.append(head,body);
+}
+async function saveDraft() {
+  const text=$('draft-input').value;
+  if(text!==current.draft)current=await api('/api/tasks/'+current.id+'/draft',{version:current.version,text});
+  dirty=false;
+  renderDetail();
+}
+function field(label,value,kind='input') {const wrap=el('label','',label), input=el(kind);input.value=value||'';if(kind==='textarea')input.rows=2;wrap.append(input);return [wrap,input];}
+function projectCard(project) {
+  const card=el('div','project-card');card.dataset.id=project.id;
+  const top=el('div','config-row-head wide');top.append(el('h3','',project.name||'新项目'));
+  const remove=el('button','danger','移除');remove.onclick=()=>card.remove();top.append(remove);card.append(top);
+  for(const [key,title,kind] of [['name','项目名称','input'],['path','本地代码目录','input'],['description','业务描述','textarea'],['keywords','匹配关键词（用逗号分隔）','input']]) {
+    const [wrap,input]=field(title,key==='keywords'?(project.keywords||[]).join('，'):project[key],kind);input.dataset.key=key;if(key==='description'||key==='keywords')wrap.classList.add('wide');card.append(wrap);
+  }return card;
+}
+function contactRow(contact) {const row=el('div','contact-row');for(const [key,title] of [['name','联系人名称'],['user_id','钉钉 userId']]){const [wrap,input]=field(title,contact[key]);input.dataset.key=key;row.append(wrap);}const remove=el('button','danger','移除');remove.onclick=()=>{row.remove();$('no-contacts').hidden=!!$('contacts').children.length;};row.append(remove);return row;}
+function renderSettings() {
+  const c=state.config;$('listen-at').checked=c.listen_at;$('notifications').checked=c.notifications;$('profile').value=c.profile;$('model').value=c.model;
+  $('projects').replaceChildren(...c.projects.map(projectCard));$('contacts').replaceChildren(...c.contacts.map(contactRow));$('no-contacts').hidden=!!c.contacts.length;renderStatus();
+}
+async function refresh() {
+  if(polling)return;polling=true;
+  try {
+    const [next,list]=await Promise.all([api('/api/state'),api('/api/tasks')]);state=next;tasks=list;renderStatus();renderList();
+    const changed=selected&&tasks.find(t=>t.id===selected);
+    if(changed&&current&&changed.version!==current.version&&!dirty&&!$('send-dialog').open)await selectTask(selected);
+  }finally{polling=false;}
+}
+$('nav-inbox').onclick=()=>setView('inbox');$('nav-settings').onclick=()=>setView('settings');
+$('filter').onchange=()=>{filter=$('filter').value;renderList();};
+$('sample-open').onclick=()=>$('sample-dialog').showModal();$('sample-cancel').onclick=()=>$('sample-dialog').close();
+$('sample-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const task=await api('/api/sample',{text:$('sample-text').value});$('sample-dialog').close();setView('inbox');await refresh();await selectTask(task.id);}catch(e){toast(e.message);}finally{button.disabled=false;}};
+$('send-cancel').onclick=()=>$('send-dialog').close();
+$('send-confirm').onclick=action(async()=>{if(!prepared)return;current=await api('/api/tasks/'+prepared.id+'/send',{version:prepared.version,confirmed:true});prepared=null;$('send-dialog').close();renderDetail();await refresh();toast(current.status==='sent'?'回复已发送':'发送结果需到钉钉核实，请勿重复发送');});
+$('add-project').onclick=()=>$('projects').append(projectCard({id:'project_'+Date.now(),keywords:[]}));
+$('add-contact').onclick=()=>{$('contacts').append(contactRow({}));$('no-contacts').hidden=true;};
+$('save-settings').onclick=action(async()=>{
+  const projects=[...$('projects').children].map(card=>{const p={id:card.dataset.id};for(const input of card.querySelectorAll('[data-key]'))p[input.dataset.key]=input.dataset.key==='keywords'?input.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean):input.value.trim();return p;});
+  const contacts=[...$('contacts').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(input=>[input.dataset.key,input.value.trim()])));
+  state.config=await api('/api/config',{projects,contacts,private_mode:'contacts',profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked});toast('配置已保存，正在重新连接');
+});
+$('reconnect').onclick=action(async()=>{await api('/api/reconnect',{});toast('正在重新连接钉钉');});
+refresh().catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);
