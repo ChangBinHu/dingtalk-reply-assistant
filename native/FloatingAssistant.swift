@@ -135,19 +135,42 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     var navigationFingerprint: String?
     let desktopAssistant = DesktopAssistant()
     let session = URLSession(configuration:.ephemeral)
+    var backend:BackendLauncher?
+    var backendReady=true
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        if let resources=Bundle.main.resourceURL {
+            let executable=resources.appendingPathComponent("backend/DingCodeBackend")
+            if FileManager.default.isExecutableFile(atPath:executable.path) {
+                backendReady=false
+                let state=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/DingCodeAssistant")
+                let firstRun = !FileManager.default.fileExists(atPath:state.appendingPathComponent("config.json").path)
+                backend=BackendLauncher(executable:executable,stateDirectory:state)
+                backend?.start {[weak self] result in
+                    guard let self=self else {return}
+                    switch result {
+                    case .success:
+                        self.backendReady=true
+                        self.desktopAssistant.start()
+                        if firstRun {NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765/#setup")!)}
+                    case .failure(let error):
+                        let alert=NSAlert();alert.messageText="钉答后台未启动"
+                        alert.informativeText=error.localizedDescription;alert.runModal()
+                    }
+                }
+            }
+        }
         desktopAssistant.onNavigate = {[weak self] link in
             guard let self=self else {return}
             self.clear("正在定位对应会话草稿")
             self.navigation=link;self.navigationFingerprint=nil
             self.suppressedChat=nil;self.lastFetch=Date.distantPast
         }
-        desktopAssistant.start()
+        if backend == nil {desktopAssistant.start()}
         statusItem = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         statusItem.button?.title = "钉答"
         let menu = NSMenu()
-        for (title, action) in [("查看状态",#selector(showStatus)),("收起当前建议",#selector(hideSuggestion)),("预览灰色建议（不填入）",#selector(togglePreview)),("授权辅助功能",#selector(permission)),("打开审核页面",#selector(openReview)),("退出悬浮助手",#selector(quit))] {
+        for (title, action) in [("查看状态",#selector(showStatus)),("收起当前建议",#selector(hideSuggestion)),("预览灰色建议（不填入）",#selector(togglePreview)),("授权辅助功能",#selector(permission)),("打开审核页面",#selector(openReview)),("安装与配置指南",#selector(openSetup)),("打开后台日志",#selector(openBackendLog)),("退出钉答",#selector(quit))] {
             let item = NSMenuItem(title:title,action:action,keyEquivalent:"");item.target=self;menu.addItem(item)
         }
         statusItem.menu = menu
@@ -298,7 +321,16 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:path.path)
         }
     }
-    @objc func openReview() {NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765")!)}
+    @objc func openReview() {if backendReady {NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765")!)}}
+    @objc func openSetup() {if backendReady {NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765/#setup")!)}}
+    @objc func openBackendLog() {
+        NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/DingCodeAssistant/app-backend.log"))
+    }
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        guard let backend=backend,backend.isRunning else {return .terminateNow}
+        backend.stop {sender.reply(toApplicationShouldTerminate:true)}
+        return .terminateLater
+    }
     @objc func quit() {NSApp.terminate(nil)}
     @objc func showStatus() {
         let alert=NSAlert();alert.messageText="钉钉悬浮助手";alert.informativeText=status+"\n灰色建议在匹配的私聊或从提醒进入的群聊显示。采纳只填字，不发送。";alert.runModal()
@@ -315,6 +347,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                           ownBundle:Bundle.main.bundleIdentifier, hasPanel:panel.isVisible && snapshot != nil)
     }
     func tick() {
+        guard backendReady else {clear("等待本机后台启动");return}
         guard AXIsProcessTrusted() else {clear("需要辅助功能权限：点击菜单中的授权辅助功能");return}
         guard foregroundAllowed() else {clear("切到钉钉聊天窗口后显示建议");return}
         guard let chat=currentChat() else {clear("未识别到支持的聊天标题和输入框");return}

@@ -3,3 +3,5 @@ __pycache__/
 .DS_Store
 .state/
 config.json
+.build/
+dist/

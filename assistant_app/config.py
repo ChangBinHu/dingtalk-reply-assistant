@@ -7,13 +7,10 @@ from pathlib import Path
 
 
 DEFAULT = {
-    'profile': '', 'listen_at': True, 'private_mode': 'contacts', 'contacts': [],
+    'profile': '', 'listen_at': False, 'private_mode': 'off', 'contacts': [],
     'memory_enabled': False, 'style_preferences': '',
     'notifications': True, 'assistant_avatar': True, 'model': '',
-    'projects': [{'id': 'crushie', 'name': 'Crushie',
-                  'path': '/Users/zyb/projects/crushie',
-                  'description': 'AI 角色陪伴聊天平台，角色、故事、消息、记忆、订阅和宝石。Go / Gin / GORM。',
-                  'keywords': ['crushie', '角色', '故事', '宝石', '聊天', '记忆', '订阅']}],
+    'projects': [],
 }
 
 
@@ -39,8 +36,8 @@ def validate_config(value):
     for field in ('listen_at', 'notifications', 'assistant_avatar', 'memory_enabled'):
         if type(cfg[field]) is not bool:
             raise ValueError(f'{field} 必须为布尔值')
-    if not isinstance(cfg['projects'], list) or not 1 <= len(cfg['projects']) <= 30:
-        raise ValueError('请配置 1～30 个项目')
+    if not isinstance(cfg['projects'], list) or len(cfg['projects']) > 30:
+        raise ValueError('最多支持 30 个项目')
     ids = set()
     for project in cfg['projects']:
         if not isinstance(project, dict) or set(project) != {'id', 'name', 'path', 'description', 'keywords'}:

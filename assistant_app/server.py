@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from .store import Conflict
 from .directories import choose_directory
+from .setup import setup_status
 
 
 WEB = Path(__file__).resolve().parent.parent/'web'
@@ -48,7 +49,11 @@ def make_server(service, port=8765):
                 return
             path = urlsplit(self.path).path
             try:
-                if path == '/api/state':
+                if path == '/api/health':
+                    self.respond(200, {'product': 'DingCodeAssistant', 'protocol': 1})
+                elif path == '/api/setup':
+                    self.respond(200, setup_status())
+                elif path == '/api/state':
                     self.respond(200, dict(token=service.token, config=service.config.get(), status=service.status()))
                 elif path == '/api/memory':
                     self.respond(200, service.memory_view())

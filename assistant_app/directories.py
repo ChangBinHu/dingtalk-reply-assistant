@@ -1,5 +1,6 @@
 """Native directory selection for the authenticated local settings page."""
 import json
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -11,7 +12,8 @@ LOCK = threading.Lock()
 def choose_directory(initial):
     if not isinstance(initial, str) or len(initial) > 4096 or '\0' in initial:
         raise ValueError('目录格式不正确')
-    binary = Path.home()/'Applications/DingCodeFloating.app/Contents/MacOS/DingCodeFloating'
+    binary = Path(os.environ.get('DINGCODE_APP_BINARY') or
+                  Path.home()/'Applications/DingCodeFloating.app/Contents/MacOS/DingCodeFloating')
     if not binary.is_file():
         raise ValueError('请先安装本机悬浮助手，或手动输入目录')
     if not LOCK.acquire(blocking=False):

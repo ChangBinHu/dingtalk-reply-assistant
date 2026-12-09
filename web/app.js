@@ -151,8 +151,18 @@ async function openLinkedTask() {
   if(dirty&&!confirm('当前草稿尚未保存，打开提醒任务后放弃修改？'))return;
   setView('inbox');await selectTask(id);
 }
-window.addEventListener('hashchange',()=>openLinkedTask().catch(e=>toast(e.message)));
-refresh().then(openLinkedTask).catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);
+window.addEventListener('hashchange',()=>{
+  if(location.hash==='#setup') {setView('settings');renderSetup().catch(e=>toast(e.message));}
+  else openLinkedTask().catch(e=>toast(e.message));
+});
+async function renderSetup() {
+  const setup=await api('/api/setup');
+  $('setup-guide').hidden=setup.dependencies_ready && state.config.projects.length>0 && location.hash!=='#setup';
+  $('setup-dependencies').textContent=setup.dependencies.map(x=>x.name+'：'+(x.installed?'已找到命令':'未安装或不在常用目录')).join(' · ');
+}
+$('setup-refresh').onclick=action(renderSetup);
+$('setup-settings').onclick=()=>setView('settings');
+refresh().then(async()=>{await renderSetup();if(location.hash!=='#setup')await openLinkedTask();else setView('settings');}).catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);
 
 async function renderMemory() {
   const data=await api('/api/memory');

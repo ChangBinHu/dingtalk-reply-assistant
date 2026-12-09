@@ -88,6 +88,7 @@ class ServiceTests(unittest.TestCase):
             def stop(self): pass
         with tempfile.TemporaryDirectory() as temp:
             service=Service(Path(temp))
+            service.config.save(dict(service.config.get(), listen_at=True))
             with patch('assistant_app.service.identity', side_effect=[RuntimeError('temporary offline'), {'corp_id':'test','user_id':'me'}]) as check, patch('assistant_app.service.own_open_id', return_value='self'), patch('assistant_app.service.Listener', FakeListener):
                 service.start()
                 try:
@@ -106,6 +107,7 @@ class ServiceTests(unittest.TestCase):
         import sys
         with tempfile.TemporaryDirectory() as temp:
             service = Service(Path(temp))
+            service.config.save(dict(service.config.get(), listen_at=True))
             failed = Listener('failed', [sys.executable, '-c', 'raise SystemExit(5)'], lambda _: None)
             failed.start()
             failed.thread.join(3)

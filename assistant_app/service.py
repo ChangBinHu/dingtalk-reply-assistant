@@ -73,6 +73,10 @@ class Service:
                 if self.stop_event.is_set():
                     return
                 cfg = self.config.get()
+                if not cfg['listen_at'] and (cfg['private_mode'] == 'off' or
+                    (cfg['private_mode'] == 'contacts' and not cfg['contacts'])):
+                    self.connection_error = ''
+                    return
                 try:
                     self.identity = identity(cfg['profile'])
                     profile = self.identity['corp_id']

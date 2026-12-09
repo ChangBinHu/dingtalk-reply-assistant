@@ -37,6 +37,17 @@ class HttpTests(unittest.TestCase):
         return {'Content-Type': 'application/json', 'X-Assistant-Token': self.service.token,
                 'Origin': f'http://127.0.0.1:{self.port}'}
 
+    def test_health_identifies_compatible_backend_without_private_state(self):
+        code, data = self.request('GET', '/api/health')
+        self.assertEqual(code, 200)
+        self.assertEqual(data, {'product': 'DingCodeAssistant', 'protocol': 1})
+
+    def test_setup_is_available_before_account_login(self):
+        code, data = self.request('GET', '/api/setup')
+        self.assertEqual(code, 200)
+        self.assertIn('dependencies', data)
+        self.assertNotIn('token', data)
+
     def test_cross_origin_and_missing_token_cannot_mutate(self):
         code, _ = self.request('POST', '/api/sample', {'text': '测试'})
         self.assertEqual(code, 403)

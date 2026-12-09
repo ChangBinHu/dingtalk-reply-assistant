@@ -8,16 +8,18 @@
 
 ## 启动
 
+供其他用户安装的 App / DMG 及正式签名、公证步骤见 [安装与分发](docs/distribution.md)。测试包与正式包分开，未公证包不标为正式发布。
+
 需要 Python 3.10+、`dws`、`codex` 和 Git。已在 macOS / Python 3.14 环境验证。无需安装 Python 依赖或数据库。
 
 ```bash
-cd /Users/zyb/projects/dingtalk-code-assistant
+cd dingtalk-code-assistant
 dws auth status --format json
 codex login status
 python3 -m assistant_app
 ```
 
-打开 http://127.0.0.1:8765 。首次创建配置并预置 Crushie 本地目录；其他电脑请修改配置中的目录。
+打开 http://127.0.0.1:8765 。首次创建空项目配置且关闭消息监听；按页面引导添加自己的目录并开启监听。已有配置保持不变。
 
 常驻后台并在登录电脑时启动：
 
