@@ -51,6 +51,8 @@ def make_server(service, port=8765):
                     self.respond(200, dict(token=service.token, config=service.config.get(), status=service.status()))
                 elif path == '/api/activity':
                     self.respond(200, service.activity())
+                elif path.startswith('/api/tasks/') and path.endswith('/conversation') and len(path.split('/')) == 5:
+                    self.respond(200, service.conversation(path.split('/')[3]))
                 elif path == '/api/tasks':
                     tasks = [{k: v for k, v in t.items() if k not in ('analysis', 'snapshot', 'draft', 'receipt')}
                              for t in service.store.list()]
@@ -64,6 +66,8 @@ def make_server(service, port=8765):
                     self.respond(404, {'error': '未找到页面'})
             except KeyError:
                 self.respond(404, {'error': '任务不存在'})
+            except ValueError as exc:
+                self.respond(400, {'error': str(exc)})
 
         def do_POST(self):
             if not self.authorized(write=True):

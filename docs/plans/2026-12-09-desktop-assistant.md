@@ -9,3 +9,17 @@ Swift 新增独立 DesktopAssistant 控制器与自绘机器人形象，不依�
 步骤：1. 增加关闭/过滤/摘要/状态测试并确认失败。2. 后端及设置页实现。3. 原生面板和审核任务深链。4. Python 全套测试、Swift 编译、JS检查、独立审查。5. 固定签名安装并核验后台开关生效，记录视觉验证结果及限制。
 
 验证结果：独立审查未发现必须修复项；Swift 类型检查、原生策略测试、JS语法检查通过。真实桌面窗口已读取与截图，首次发现摘要越界后增加裁剪容器并通过第二次截图确认三行任务互不覆盖。实际点击收起/展开成功，点击群提醒“查看”后 Chrome URL 与所展示消息均匹配目标任务。后台关闭提醒后 enabled=false、items=[]、desktopAssistantVisible=false；恢复开启后 desktopAssistantVisible=true、trusted=true。当前提醒和形象都开启，未发送消息。新增阶段流转及开关不重启监听的自动化测试。
+
+## 胶囊列表改进
+
+用户明确要求：取消小“查看”按钮，整行可点击；每条使用半透明椭圆长条，多条可滚动。原生实现为无焦点按钮与滚动列表，可见三条但返回全部待处理任务；刷新和折叠保留滚动偏移。顶部仍可拖动。已实测滚动到第 13 条，点击末条打开匹配的审核任务。51 个 Python 测试通过，Swift 编译与固定签名安装通过。
+
+直达钉钉会话未实现：公开 AppLink 群跳转要求 corpId + chatId，当前任务持有 openConversationId，不能直接混用；私聊虽然可查询唯一 openConversationId，但未查到本机外部跳转的已验证链路。保留明确的“打开审核任务”提示，不把仅唤起应用称为成功跳转。参考：https://dingtalk.apifox.cn/doc-3661790 ，https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/issues/91 。
+
+新增截图指定的小按钮：左上角关闭隐藏本次版本提醒，UserDefaults 保存；顶部恢复可撤销隐藏；任务版本更新后自动重新展示。右侧圆形返回箭头调用同一审核页入口。按钮与整行互为兄弟控件，避免行级 hitTest 吞掉关闭事件。真实窗口验证关闭与恢复成功，右侧箭头点击测试因检测到用户操作而中止，未声称实测完成。编译、固定签名安装通过，未发送消息。
+
+## 直达钉钉会话（已接通，替代前述限制）
+
+当前 macOS 钉钉原生会话入口支持 `dingtalk://dingtalkclient/page/conversation?openConversationId=...`。通过安装包静态路由及 GetCidByOpenConversationId 处理分支定位，再用真实窗口验证。后端只读 `/api/tasks/{id}/conversation` 按任务账号、目标 ID 调用 conversation-info；私聊由 openDingTalkId 解析会话，群聊核对返回 ID 和类型；旧默认账号任务先 auth status 固定当前账号。URL 参数完整编码，不使用显示名搜索。原生侧限制 scheme、host、path 和唯一查询参数，异步请求防重复点击，错误可进入审核详情。
+
+实测右侧箭头从李凡私聊切换到 crushie研发群（选中行及群标题一致），再点李凡任务整行从群聊切回李凡私聊（选中行及标题一致），输入框保持为空，发送按钮禁用。全过程未填入、未发送。固定签名安装保留辅助功能授权。

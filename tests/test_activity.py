@@ -15,9 +15,9 @@ class ActivityTests(unittest.TestCase):
             service.sample('试运行')
             result=service.activity()
             self.assertEqual(result['total'],5)
-            self.assertEqual(len(result['items']),3)
+            self.assertEqual(len(result['items']),5)
             self.assertTrue(all(len(x['detail'])<=121 for x in result['items']))
-            self.assertEqual({x['phase'] for x in result['items']},{'待确认','需要介入'})
+            self.assertEqual({x['phase'] for x in result['items']},{'发现待处理消息','处理中','待确认','需要介入'})
             self.assertNotIn('target',result['items'][0])
 
     def test_message_progress_updates_same_task_without_sending(self):

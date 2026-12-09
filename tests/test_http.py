@@ -87,6 +87,24 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(feed['items'],[])
         self.assertFalse(self.sent)
 
+    def test_conversation_endpoint_resolves_stored_task_without_sending(self):
+        from unittest.mock import patch
+        task=self.service.store.ingest(dict(key='nav',kind='private',target='real-user',
+                                           sender='同事',text='问题',source='live',profile='stored-corp'))
+        path='/api/tasks/'+task['id']+'/conversation'
+        with patch('assistant_app.service.conversation_link',return_value={'url':'dingtalk://test','title':'同事'}) as resolve:
+            code,_=self.request('GET',path)
+            self.assertEqual(code,200)
+            self.assertEqual(resolve.call_args.args[0]['target'],'real-user')
+            self.assertEqual(resolve.call_args.args[0]['profile'],'stored-corp')
+        self.assertEqual(self.service.store.get(task['id']),task)
+        self.assertFalse(self.sent)
+        with patch('assistant_app.service.conversation_link',side_effect=ValueError('解析失败')):
+            code,data=self.request('GET',path)
+            self.assertEqual((code,data['error']),(400,'解析失败'))
+        code,_=self.request('GET','/api/tasks/missing/conversation')
+        self.assertEqual(code,404)
+
     def test_send_timeout_stays_uncertain(self):
         def fail(_):
             raise TimeoutError('no reply')

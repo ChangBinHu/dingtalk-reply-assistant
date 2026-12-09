@@ -5,7 +5,7 @@ import uuid
 
 from .analysis import Analyzer
 from .config import Config
-from .dingtalk import Listener, consume_specs, identity, send_message
+from .dingtalk import Listener, consume_specs, identity, send_message, conversation_link
 from .store import Conflict, Store
 
 
@@ -122,6 +122,9 @@ class Service:
             return self.store.send_unknown(task_id)
         return self.store.sent(task_id, receipt)
 
+    def conversation(self, task_id):
+        return conversation_link(self.store.get(task_id))
+
     def activity(self):
         cfg = self.config.get()
         result = dict(enabled=cfg['notifications'], show_avatar=cfg['assistant_avatar'], total=0, items=[])
@@ -132,7 +135,7 @@ class Service:
         tasks = sorted((t for t in self.store.list() if t['source'] == 'live' and t['status'] in phases),
                        key=lambda t: t['updated'], reverse=True)
         result['total'] = len(tasks)
-        for task in tasks[:3]:
+        for task in tasks:
             status = task['status']
             detail = {'queued': task['text'], 'analyzing': '正在匹配项目、分析问题与相关代码…',
                       'review': task['draft'], 'needs_project': '请选择项目后继续分析',

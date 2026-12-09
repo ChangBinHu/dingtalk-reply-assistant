@@ -3,6 +3,7 @@ import json
 import subprocess
 import threading
 import time
+from urllib.parse import urlencode
 
 
 AT = 'user_im_message_receive_at'
@@ -74,6 +75,39 @@ def consume_specs(config):
         for contact in config.get('contacts', []):
             specs.append((f"私聊 · {contact['name']}", base+[PRIVATE, '--user', contact['user_id'], '--flatten', '--format', 'ndjson']))
     return specs
+
+
+def conversation_link(task):
+    """Resolve IDs with the task's account; never send or search by display name."""
+    if (task.get('source') != 'live' or task.get('kind') not in ('private', 'group')
+            or not task.get('target')):
+        raise ValueError('该任务缺少真实会话信息，请在审核页查看')
+    profile = task.get('profile', '')
+    if not profile:
+        try:
+            account = identity('')
+            if not account.get('user_id'):
+                raise ValueError('无法确认当前钉钉账号，请重新登录')
+            profile = account['corp_id'] + ':' + account['user_id']
+        except (RuntimeError, OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+            raise ValueError('读取钉钉登录状态失败，请重新登录后重试') from exc
+    flag = '--conversation-id' if task['kind'] == 'group' else '--open-dingtalk-id'
+    try:
+        result = subprocess.run(prefix(profile)+['chat', 'conversation-info', flag,
+                                task['target'], '--format', 'json'],
+                                capture_output=True, text=True, timeout=15)
+        data = json.loads(result.stdout) if not result.returncode else {}
+        info = data.get('result', {}).get('conversationInfo', {})
+        cid = info.get('openConversationId')
+        if (data.get('success') is not True or not isinstance(cid, str) or not cid.startswith('cid')
+                or len(cid)>512 or any(c.isspace() for c in cid)
+                or info.get('singleChat') is not (task['kind'] == 'private')
+                or (task['kind'] == 'group' and cid != task['target'])):
+            raise ValueError('无法确认对应的钉钉会话，请检查登录账号或查看审核详情')
+    except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError, AttributeError) as exc:
+        raise ValueError('读取钉钉会话失败，请检查登录状态后重试') from exc
+    return dict(url='dingtalk://dingtalkclient/page/conversation?'+urlencode({'openConversationId': cid}),
+                title=info.get('title') or task.get('sender', '钉钉对话'))
 
 
 def send_args(task, profile):

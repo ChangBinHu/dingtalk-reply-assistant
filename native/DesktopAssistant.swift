@@ -40,13 +40,45 @@ private class AssistantAvatar: NSView {
     }
 }
 
+// One accessible button per task; text and whitespace share the same hit target.
+private final class ActivityRow: NSButton {
+    private var hovered=false
+    override var mouseDownCanMoveWindow: Bool {false}
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {removeTrackingArea(area)}
+        addTrackingArea(NSTrackingArea(rect:bounds,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect],owner:self))
+    }
+    override func mouseEntered(with event: NSEvent) {hovered=true;needsDisplay=true}
+    override func mouseExited(with event: NSEvent) {hovered=false;needsDisplay=true}
+    override func resetCursorRects() {addCursorRect(bounds,cursor:.pointingHand)}
+    override func draw(_ dirtyRect: NSRect) {
+        let path=NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:42,yRadius:42)
+        NSColor.controlBackgroundColor.withAlphaComponent(isHighlighted ? 0.85 : hovered ? 0.72 : 0.5).setFill()
+        path.fill()
+        if hovered {
+            NSColor.controlAccentColor.withAlphaComponent(0.35).setStroke();path.lineWidth=1;path.stroke()
+        }
+    }
+}
+private final class ActivityDocument: NSView {
+    override var isFlipped: Bool {true}
+}
+
 final class DesktopAssistant: NSObject {
     private let panel=SuggestionPanel(contentRect:NSRect(x:0,y:0,width:350,height:300),
         styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     private var timer: Timer?
     private var busy=false
+    private var navigating=false
     private var signature=Data()
     private var feed: ActivityFeed?
+    private var listScroll: NSScrollView?
+    private var savedScroll: CGFloat=0
+    private var hiddenVersions=UserDefaults.standard.dictionary(forKey:"hiddenActivityVersions") as? [String:Int] ?? [:]
     private var collapsed=UserDefaults.standard.bool(forKey:"activityCollapsed")
     private let session=URLSession(configuration:.ephemeral)
     var visible: Bool {panel.isVisible}
@@ -71,7 +103,7 @@ final class DesktopAssistant: NSObject {
             DispatchQueue.main.async {
                 guard let self=self else {return};self.busy=false
                 guard (response as? HTTPURLResponse)?.statusCode == 200,
-                      let data=data,data.count<100_000,let next=try? JSONDecoder().decode(ActivityFeed.self,from:data) else {
+                      let data=data,data.count<10_000_000,let next=try? JSONDecoder().decode(ActivityFeed.self,from:data) else {
                     self.panel.orderOut(nil);self.signature=Data();return
                 }
                 self.feed=next
@@ -94,9 +126,13 @@ final class DesktopAssistant: NSObject {
         return clip
     }
     private func render(_ next: ActivityFeed) {
-        let rows=collapsed ? 0 : next.items.count
+        let items=next.items.filter {hiddenVersions[$0.id] != $0.version}
+        let hiddenCount=next.items.count-items.count
+        let rows=collapsed ? 0 : min(3,items.count)
         let avatarHeight: CGFloat=next.show_avatar ? 88 : 0
-        let height=CGFloat(rows)*92+64+avatarHeight
+        let height=CGFloat(rows)*110+64+avatarHeight
+        if let scroll=listScroll {savedScroll=scroll.contentView.bounds.origin.y}
+        listScroll=nil
         var origin=panel.frame.origin
         let screen=NSScreen.screens.first(where:{$0.visibleFrame.intersects(panel.frame)}) ?? NSScreen.main
         if let frame=screen?.visibleFrame {
@@ -114,30 +150,73 @@ final class DesktopAssistant: NSObject {
             avatar.working=next.items.contains{$0.status == "analyzing"};root.addSubview(avatar)
         }
         let top=card.bounds.height
-        card.addSubview(label("钉答 · \(next.total) 条待处理",size:14,color:.labelColor,frame:NSRect(x:16,y:top-38,width:235,height:24)))
+        card.addSubview(label("钉答 · \(next.total) 条待处理",size:14,color:.labelColor,frame:NSRect(x:16,y:top-38,width:205,height:24)))
         let toggle=NSButton(title:collapsed ? "展开" : "收起",target:self,action:#selector(toggle))
         toggle.bezelStyle = .inline;toggle.frame=NSRect(x:278,y:top-36,width:56,height:22)
         card.addSubview(toggle)
-        if !collapsed && next.items.isEmpty {
-            card.addSubview(label("正在关注新消息",size:11,color:.secondaryLabelColor,frame:NSRect(x:16,y:8,width:250,height:18)))
+        if hiddenCount>0 {
+            let restore=NSButton(title:"恢复",target:self,action:#selector(restoreReminders))
+            restore.bezelStyle = .inline;restore.frame=NSRect(x:224,y:top-36,width:48,height:22)
+            restore.toolTip="恢复隐藏的 \(hiddenCount) 条提醒";card.addSubview(restore)
         }
-        if !collapsed {
-            for (index,item) in next.items.enumerated() {
-                let y=top-52-CGFloat(index+1)*92
+        if !collapsed && items.isEmpty {
+            card.addSubview(label(hiddenCount>0 ? "提醒已隐藏，任务仍保留在审核页" : "正在关注新消息",size:11,color:.secondaryLabelColor,frame:NSRect(x:16,y:8,width:250,height:18)))
+        }
+        if !collapsed && !items.isEmpty {
+            let scroll=NSScrollView(frame:NSRect(x:4,y:8,width:342,height:CGFloat(rows)*110))
+            scroll.drawsBackground=false;scroll.hasVerticalScroller=true;scroll.autohidesScrollers=true
+            scroll.scrollerStyle = .overlay;scroll.borderType = .noBorder
+            let document=ActivityDocument(frame:NSRect(x:0,y:0,width:342,height:CGFloat(items.count)*110))
+            for (index,item) in items.enumerated() {
                 let name=(item.kind == "group" ? "群提醒 · " : "私聊 · ")+item.sender
-                card.addSubview(label(name,size:13,color:.labelColor,frame:NSRect(x:16,y:y+66,width:235,height:20)))
+                let row=ActivityRow(frame:NSRect(x:6,y:CGFloat(index)*110+10,width:326,height:92))
+                row.title="";row.isBordered=false;row.setButtonType(.momentaryChange)
+                row.identifier=NSUserInterfaceItemIdentifier(item.id)
+                row.target=self;row.action=#selector(openTask(_:))
+                row.setAccessibilityLabel(name+"，"+item.phase+"，"+item.detail)
+                row.toolTip="点击打开对应钉钉对话；不会采纳或发送\n"+item.detail
+                row.addSubview(label(name,size:13,color:.labelColor,frame:NSRect(x:24,y:9,width:234,height:20)))
                 let color: NSColor=item.status == "review" ? .systemGreen : item.phase == "需要介入" ? .systemOrange : .systemBlue
-                card.addSubview(label(item.phase,size:11,color:color,frame:NSRect(x:16,y:y+47,width:235,height:18)))
-                card.addSubview(label(item.detail,size:12,color:.secondaryLabelColor,frame:NSRect(x:16,y:y+8,width:260,height:36)))
-                let open=NSButton(title:"查看",target:self,action:#selector(openTask(_:)))
+                row.addSubview(label(item.phase,size:11,color:color,frame:NSRect(x:24,y:30,width:234,height:18)))
+                row.addSubview(label(item.detail,size:12,color:.secondaryLabelColor,frame:NSRect(x:24,y:49,width:234,height:36)))
+                document.addSubview(row)
+                // Siblings keep their own accessibility and hit targets, independent of the row.
+                let open=roundButton(symbol:"arrow.turn.down.left",label:"打开钉钉对话："+item.sender,
+                    frame:NSRect(x:288,y:CGFloat(index)*110+38,width:36,height:36),action:#selector(openTask(_:)))
                 open.identifier=NSUserInterfaceItemIdentifier(item.id)
-                open.bezelStyle = .inline;open.frame=NSRect(x:282,y:y+46,width:52,height:24)
-                open.toolTip="打开审核任务；不会采纳或发送"
-                card.addSubview(open)
+                open.toolTip="打开钉钉对话，不采纳、不发送";document.addSubview(open)
+                let close=roundButton(symbol:"xmark",label:"隐藏提醒："+item.sender,
+                    frame:NSRect(x:6,y:CGFloat(index)*110,width:24,height:24),action:#selector(hideReminder(_:)))
+                close.identifier=NSUserInterfaceItemIdentifier(item.id)
+                close.toolTip="隐藏本次提醒，任务仍保留；有新进展时重新提醒";document.addSubview(close)
             }
+            scroll.documentView=document;card.addSubview(scroll);listScroll=scroll
+            scroll.contentView.scroll(to:NSPoint(x:0,y:min(savedScroll,max(0,document.frame.height-scroll.contentView.bounds.height))))
+            scroll.reflectScrolledClipView(scroll.contentView)
         }
         panel.contentView=root
         panel.orderFrontRegardless()
+    }
+    private func roundButton(symbol: String, label: String, frame: NSRect, action: Selector) -> NSButton {
+        let button=NSButton(frame:frame)
+        button.title="";button.isBordered=false;button.setButtonType(.momentaryChange)
+        button.image=NSImage(systemSymbolName:symbol,accessibilityDescription:label)
+        button.imagePosition = .imageOnly;button.contentTintColor = .secondaryLabelColor
+        button.wantsLayer=true;button.layer?.cornerRadius=frame.width/2
+        button.layer?.backgroundColor=NSColor.controlBackgroundColor.withAlphaComponent(0.85).cgColor
+        button.target=self;button.action=action;button.setAccessibilityLabel(label)
+        return button
+    }
+    @objc private func hideReminder(_ sender: NSButton) {
+        guard let id=sender.identifier?.rawValue,let feed=feed,
+              let item=feed.items.first(where:{$0.id == id}) else {return}
+        hiddenVersions[id]=item.version
+        UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
+        render(feed)
+    }
+    @objc private func restoreReminders() {
+        hiddenVersions.removeAll();UserDefaults.standard.removeObject(forKey:"hiddenActivityVersions")
+        if let feed=feed {render(feed)}
     }
     @objc private func toggle() {
         collapsed.toggle();UserDefaults.standard.set(collapsed,forKey:"activityCollapsed")
@@ -145,6 +224,26 @@ final class DesktopAssistant: NSObject {
     }
     @objc private func openTask(_ sender: NSButton) {
         guard let id=sender.identifier?.rawValue,UUID(uuidString:id) != nil else {return}
-        NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765/#"+id)!)
+        guard !navigating else {return};navigating=true
+        var request=URLRequest(url:URL(string:"http://127.0.0.1:8765/api/tasks/"+id+"/conversation")!)
+        request.timeoutInterval=20
+        session.dataTask(with:request) {[weak self] data,response,_ in
+            let value=data.flatMap {try? JSONSerialization.jsonObject(with:$0) as? [String:Any]}
+            DispatchQueue.main.async {
+                guard let self=self else {return};self.navigating=false
+                if (response as? HTTPURLResponse)?.statusCode == 200,
+                   let raw=value?["url"] as? String,let url=URL(string:raw),
+                   let parts=URLComponents(url:url,resolvingAgainstBaseURL:false),
+                   parts.scheme == "dingtalk",parts.host == "dingtalkclient",parts.path == "/page/conversation",
+                   parts.queryItems?.count == 1,parts.queryItems?.first?.name == "openConversationId",
+                   NSWorkspace.shared.open(url) {return}
+                let alert=NSAlert();alert.messageText="暂时无法打开钉钉对话"
+                alert.informativeText=value?["error"] as? String ?? "请确认钉钉已登录后重试，也可以查看审核详情。"
+                alert.addButton(withTitle:"知道了");alert.addButton(withTitle:"审核详情")
+                if alert.runModal() == .alertSecondButtonReturn {
+                    NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765/#"+id)!)
+                }
+            }
+        }.resume()
     }
 }
