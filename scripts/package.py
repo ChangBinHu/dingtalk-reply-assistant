@@ -157,6 +157,7 @@ def build(args):
         appname='钉小助.app' if args.release else '钉小助测试版.app'
         app=output/appname;contents=app/'Contents';resources=contents/'Resources'
         macos=contents/'MacOS';macos.mkdir(parents=True);resources.mkdir()
+        shutil.copyfile(ROOT/'assets/AppIcon.icns',resources/'AppIcon.icns')
         shutil.copytree(temp/'frozen/DingCodeBackend',resources/'backend',symlinks=True)
         licenses(resources/'ThirdPartyNotices')
         shutil.copyfile(ROOT/'docs/distribution.md',resources/'安装说明.md')
@@ -164,6 +165,7 @@ def build(args):
         run('swiftc','-O','-target',f'{arch}-apple-macosx{minimum}',
             *[ROOT/'native'/name for name in ('Policy.swift','BackendLauncher.swift','FloatingAssistant.swift','DesktopAssistant.swift')],'-o',binary)
         info={'CFBundleIdentifier':'local.dingcode.floating' if args.release else 'local.dingcode.preview',
+              'CFBundleIconFile':'AppIcon.icns',
               'CFBundleName':'钉小助' if args.release else '钉小助测试版','CFBundleDisplayName':'钉小助' if args.release else '钉小助测试版',
               'CFBundleExecutable':'DingCodeFloating','CFBundlePackageType':'APPL',
               'CFBundleShortVersionString':args.version.split('-')[0],'CFBundleVersion':args.version.split('-')[0],

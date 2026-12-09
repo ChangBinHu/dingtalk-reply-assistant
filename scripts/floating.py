@@ -71,7 +71,11 @@ def build():
         staged=Path(temp)/APP.name
         binary=staged/'Contents/MacOS'/BINARY.name
         binary.parent.mkdir(parents=True)
+        resources=staged/'Contents/Resources'
+        resources.mkdir()
+        shutil.copyfile(ROOT/'assets/AppIcon.icns', resources/'AppIcon.icns')
         info = {'CFBundleIdentifier': 'local.dingcode.floating', 'CFBundleName': '钉小助', 'CFBundleDisplayName': '钉小助',
+                'CFBundleIconFile': 'AppIcon.icns',
                 'CFBundleExecutable': BINARY.name, 'CFBundlePackageType': 'APPL',
                 'CFBundleShortVersionString': '0.2.0', 'CFBundleVersion': '3', 'LSUIElement': True,
                 'NSHighResolutionCapable': True, 'LSMinimumSystemVersion': '13.0'}
