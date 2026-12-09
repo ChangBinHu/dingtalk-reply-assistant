@@ -30,20 +30,21 @@ func mayAdopt(sameConversation: Bool, sameEditor: Bool, empty: Bool,
     sameConversation && sameEditor && empty && confirmed && frontmost && versionMatches
 }
 
-// A suggestion must be entirely outside DingTalk, including its message list.
-// Try the right, left, top and bottom; fail closed for full-screen windows.
-func suggestionFrame(editor: CGRect, window: CGRect, screen: CGRect, size: CGSize) -> CGRect? {
-    guard size.width <= screen.width, size.height <= screen.height else { return nil }
-    let gap: CGFloat = 16
-    let y = min(max(editor.minY, screen.minY), screen.maxY-size.height)
-    let x = min(max(editor.minX, screen.minX), screen.maxX-size.width)
-    let origins = [CGPoint(x:window.maxX+gap,y:y),
-                   CGPoint(x:window.minX-gap-size.width,y:y),
-                   CGPoint(x:x,y:window.maxY+gap),
-                   CGPoint(x:x,y:window.minY-gap-size.height)]
-    return origins.map { CGRect(origin:$0,size:size) }.first {
-        screen.contains($0) && !$0.intersects(window)
-    }
+struct InlineSuggestionLayout {
+    let text: CGRect
+    let action: CGRect
+}
+
+// Keep the native placeholder line clear. Both layers stay inside the editor;
+// text is click-through, and only the small action strip receives mouse events.
+func inlineSuggestionLayout(editor: CGRect, screen: CGRect) -> InlineSuggestionLayout? {
+    guard editor.width >= 280, editor.height >= 50, screen.contains(editor) else {return nil}
+    let actionWidth=min(230,editor.width-32)
+    let action=CGRect(x:editor.maxX-actionWidth-8,y:editor.maxY-23,width:actionWidth,height:22)
+    let height=min(60,editor.height-32)
+    let text=CGRect(x:editor.minX+8,y:editor.maxY-26-height,width:editor.width-16,height:height)
+    guard editor.contains(text), editor.contains(action), !text.intersects(action) else {return nil}
+    return InlineSuggestionLayout(text:text,action:action)
 }
 
 func allowedForeground(_ current: String?, ownBundle: String?, hasPanel: Bool) -> Bool {

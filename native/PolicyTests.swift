@@ -27,19 +27,16 @@ import CoreGraphics
     assert(!allowedForeground("com.other.app", ownBundle:"local.dingcode.floating", hasPanel:true))
     assert(!allowedForeground(nil, ownBundle:nil, hasPanel:true))
     let screen=CGRect(x:-1500,y:-300,width:1500,height:1000)
-    let window=CGRect(x:-1450,y:-250,width:900,height:900)
-    let editor=CGRect(x:-1000,y:-200,width:400,height:150)
-    let size=CGSize(width:490,height:116)
-    let placed=suggestionFrame(editor:editor,window:window,screen:screen,size:size)!
-    assert(!placed.intersects(window) && screen.contains(placed))
-    assert(placed.minX >= window.maxX+16)
-    let rightWindow=CGRect(x:-950,y:-250,width:900,height:900)
-    let left=suggestionFrame(editor:editor,window:rightWindow,screen:screen,size:size)!
-    assert(left.maxX <= rightWindow.minX-16)
-    assert(suggestionFrame(editor:editor,window:screen,screen:screen,size:size) == nil)
-    let wide=CGRect(x:-1500,y:-300,width:1500,height:700)
-    let above=suggestionFrame(editor:editor,window:wide,screen:screen,size:size)!
-    assert(above.minY >= wide.maxY+16 && !above.intersects(wide))
+    let editor=CGRect(x:-1000,y:-200,width:550,height:150)
+    let layout=inlineSuggestionLayout(editor:editor,screen:screen)!
+    assert(editor.contains(layout.text) && editor.contains(layout.action))
+    assert(!layout.text.intersects(layout.action))
+    assert(layout.text.maxY <= editor.maxY-24)
+    assert(inlineSuggestionLayout(editor:CGRect(x:0,y:0,width:100,height:90),screen:screen) == nil)
+    assert(inlineSuggestionLayout(editor:CGRect(x:-1000,y:0,width:550,height:30),screen:screen) == nil)
+    assert(inlineSuggestionLayout(editor:CGRect(x:-1600,y:0,width:550,height:100),screen:screen) == nil)
+    let small=inlineSuggestionLayout(editor:CGRect(x:-900,y:0,width:320,height:60),screen:screen)!
+    assert(small.text.height >= 18 && small.action.height == 22)
     print("PASS: conversation/message matching, ambiguity, samples, groups, adoption gates")
  }
 }

@@ -83,11 +83,18 @@ class SuggestionPanel: NSPanel {
 class FloatingAssistant: NSObject, NSApplicationDelegate {
     let panel = SuggestionPanel(contentRect:NSRect(x:0,y:0,width:490,height:116),
                                 styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
-    let heading = NSTextField(labelWithString:"钉钉回复建议")
-    let suggestion = NSTextView()
+    let actionPanel = SuggestionPanel(contentRect:NSRect(x:0,y:0,width:230,height:22),
+                                      styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+    let suggestion = NSTextField(wrappingLabelWithString:"")
     let adopt = NSButton(title:"采纳到输入框",target:nil,action:nil)
     var statusItem: NSStatusItem!
     var timer: Timer?
+    var eventMonitor: Any?
+    var localEventMonitor: Any?
+    var activationObserver: NSObjectProtocol?
+    var suppressedChat: String?
+    var lastChat: String?
+    var lastFetch = Date.distantPast
     var snapshot: ChatSnapshot?
     var task: ReplyTask?
     var preview = false
@@ -102,33 +109,61 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         statusItem.button?.title = "钉答"
         let menu = NSMenu()
-        for (title, action) in [("查看状态",#selector(showStatus)),("预览灰色建议（不填入）",#selector(togglePreview)),("授权辅助功能",#selector(permission)),("打开审核页面",#selector(openReview)),("退出悬浮助手",#selector(quit))] {
+        for (title, action) in [("查看状态",#selector(showStatus)),("收起当前建议",#selector(hideSuggestion)),("预览灰色建议（不填入）",#selector(togglePreview)),("授权辅助功能",#selector(permission)),("打开审核页面",#selector(openReview)),("退出悬浮助手",#selector(quit))] {
             let item = NSMenuItem(title:title,action:action,keyEquivalent:"");item.target=self;menu.addItem(item)
         }
         statusItem.menu = menu
-        panel.title = "DingCode suggestion"
-        panel.level = .floating; panel.hasShadow = true; panel.isOpaque = false
-        panel.backgroundColor = .clear; panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
-        let view = NSView(frame:panel.contentView!.bounds)
-        view.wantsLayer=true;view.layer?.backgroundColor=NSColor.windowBackgroundColor.withAlphaComponent(0.97).cgColor
-        view.layer?.cornerRadius=12;view.layer?.borderWidth=1;view.layer?.borderColor=NSColor.separatorColor.cgColor
-        panel.contentView=view
-        heading.frame=NSRect(x:14,y:87,width:420,height:18);heading.font = .systemFont(ofSize:12,weight:.medium)
-        let scroll = NSScrollView(frame:NSRect(x:14,y:46,width:460,height:36))
-        scroll.hasVerticalScroller=true;scroll.drawsBackground=false
-        suggestion.frame=NSRect(x:0,y:0,width:440,height:36)
-        suggestion.isEditable=false;suggestion.isSelectable=false;suggestion.drawsBackground=false
-        suggestion.textColor = .secondaryLabelColor;suggestion.font = .systemFont(ofSize:14)
-        suggestion.isVerticallyResizable=true;suggestion.isHorizontallyResizable=false
-        suggestion.textContainer?.widthTracksTextView=true;scroll.documentView=suggestion
-        adopt.frame=NSRect(x:14,y:6,width:462,height:30);adopt.bezelStyle = .rounded;adopt.target=self;adopt.action=#selector(accept)
-        let dismiss=NSButton(title:"×",target:self,action:#selector(hideSuggestion))
-        dismiss.frame=NSRect(x:450,y:84,width:26,height:24);dismiss.bezelStyle = .inline
-        dismiss.toolTip="收起这条建议"
-        for child in [heading,scroll,adopt,dismiss] {view.addSubview(child)}
-        timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in self?.tick() }
+        panel.title = "DingCode inline suggestion"
+        actionPanel.title = "DingCode inline adoption"
+        for layer in [panel,actionPanel] {
+            layer.level = .floating;layer.hasShadow=false;layer.isOpaque=false
+            layer.backgroundColor = .clear;layer.hidesOnDeactivate=false
+            layer.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
+        }
+        panel.ignoresMouseEvents=true
+        suggestion.isEditable=false;suggestion.isSelectable=false
+        suggestion.isBordered=false;suggestion.drawsBackground=false
+        suggestion.textColor = .placeholderTextColor;suggestion.font = .systemFont(ofSize:14)
+        suggestion.maximumNumberOfLines=3;suggestion.lineBreakMode = .byTruncatingTail
+        panel.contentView?.addSubview(suggestion)
+        adopt.frame=NSRect(x:0,y:0,width:230,height:22)
+        adopt.bezelStyle = .inline;adopt.font = .systemFont(ofSize:11)
+        adopt.contentTintColor = .secondaryLabelColor
+        adopt.target=self;adopt.action=#selector(accept)
+        actionPanel.contentView?.addSubview(adopt)
+        // Observe typing only: never consume, modify, or synthesize key events.
+        eventMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.keyDown,.leftMouseDown,.scrollWheel]) { [weak self] event in
+            self?.observeInteraction(event)
+        }
+        localEventMonitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
+            self?.observeInteraction(event);return event
+        }
+        activationObserver=NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didActivateApplicationNotification,object:nil,queue:.main) { [weak self] _ in
+            guard let self=self else {return}
+            if !self.foregroundAllowed() {self.clear("切到钉钉聊天窗口后显示建议")}
+        }
+        timer=Timer.scheduledTimer(withTimeInterval:0.3,repeats:true) { [weak self] _ in self?.tick() }
         tick()
+    }
+    func observeInteraction(_ event: NSEvent) {
+        guard panel.isVisible, let chat=snapshot, foregroundAllowed() else {return}
+        if event.type == .keyDown {
+            suppressedChat=chat.fingerprint
+            clear("开始输入，已隐藏灰色建议；不会接管键盘")
+        } else if event.type == .scrollWheel {
+            clear("滚动期间隐藏建议，随后重新定位")
+        } else if event.type == .leftMouseDown {
+            let point=NSEvent.mouseLocation
+            // Clicking the transparent text goes through to DingTalk unchanged.
+            let primaryHeight=NSScreen.screens.first?.frame.height ?? 0
+            let editor=NSRect(x:chat.rect.minX,y:primaryHeight-chat.rect.maxY,width:chat.rect.width,height:chat.rect.height)
+            if !editor.contains(point) && !actionPanel.frame.contains(point) {clear("重新确认当前聊天")}
+        }
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        if let eventMonitor=eventMonitor {NSEvent.removeMonitor(eventMonitor)}
+        if let localEventMonitor=localEventMonitor {NSEvent.removeMonitor(localEventMonitor)}
+        if let activationObserver=activationObserver {NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)}
     }
     @objc func permission() {
         let options=[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
@@ -137,12 +172,12 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     }
     @objc func hideSuggestion() {
         if let task=task {adopted.insert(task.id+":"+String(task.version))}
-        preview=false;clear("建议已收起")
+        suppressedChat=snapshot?.fingerprint;preview=false;clear("建议已收起")
     }
-    @objc func togglePreview() {preview.toggle();clear("预览模式已切换");tick()}
+    @objc func togglePreview() {preview.toggle();suppressedChat=nil;clear("预览模式已切换");tick()}
     func report() {
         let directory=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/DingCodeAssistant")
-        let value:[String:Any] = ["status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"preview":preview]
+        let value:[String:Any] = ["status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","preview":preview]
         if let data=try? JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]) {
             let path=directory.appendingPathComponent("floating-status.json")
             try? data.write(to:path,options:.atomic)
@@ -156,7 +191,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     }
     func clear(_ reason: String) {
         epoch += 1
-        status=reason;statusItem.button?.toolTip=reason;panel.orderOut(nil)
+        status=reason;statusItem.button?.toolTip=reason;panel.orderOut(nil);actionPanel.orderOut(nil)
         snapshot=nil;task=nil;adopt.isEnabled=false;report()
     }
     func foregroundAllowed() -> Bool {
@@ -167,19 +202,23 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         guard AXIsProcessTrusted() else {clear("需要辅助功能权限：点击菜单中的授权辅助功能");return}
         guard foregroundAllowed() else {clear("切到钉钉聊天窗口后显示建议");return}
         guard let chat=currentChat() else {clear("未识别到支持的聊天标题和输入框");return}
+        if lastChat != chat.fingerprint {suppressedChat=nil;lastChat=chat.fingerprint}
+        guard suppressedChat != chat.fingerprint else {clear("当前会话已开始编辑或收起建议，切换会话后恢复");return}
         guard chat.input.isEmpty else {clear("输入框已有文字，保留原内容，不覆盖");return}
         if preview {
             task=nil;snapshot=chat;adopt.isEnabled=false
-            heading.stringValue="样式预览 · " + chat.title + " · 不会填入或发送"
-            suggestion.string="这里会灰色展示整理好的回复建议。正式建议生成后，核对当前私聊与原消息，再点击采纳；最后由你在钉钉手动发送。"
+            suggestion.stringValue="这里会灰色展示整理好的回复建议。正式建议生成后，核对当前私聊与原消息，再点击采纳；最后由你在钉钉手动发送。"
             adopt.title="预览模式不能采纳"
-            guard position(chat) else {clear("窗口外侧空间不足，建议已收起；可缩小钉钉窗口或打开审核页面");return};panel.orderFrontRegardless();status="样式预览，不读取或填入草稿";report();return
+            guard position(chat) else {clear("输入框可见空间不足，灰色建议已隐藏");return};panel.orderFrontRegardless();actionPanel.orderFrontRegardless();status="样式预览，不读取或填入草稿";report();return
         }
         if let previous=snapshot, !chat.same(as:previous) {clear("会话已切换，正在重新匹配")}
-        if panel.isVisible && !position(chat) {clear("窗口外侧空间不足，建议已收起；可缩小钉钉窗口或打开审核页面");return}
-        guard !busy && !adoptionPending else {return};busy=true
+        if panel.isVisible && !position(chat) {clear("输入框可见空间不足，灰色建议已隐藏");return}
+        guard !busy && !adoptionPending && Date().timeIntervalSince(lastFetch)>=1 else {return}
+        busy=true;lastFetch=Date()
+        let requestedEpoch=epoch
         request("/api/tasks") { [weak self] data in
             guard let self=self else{return}
+            guard self.epoch == requestedEpoch else {self.busy=false;return}
             guard let data=data, let tasks=try? JSONDecoder().decode([ReplyTask].self,from:data),
                   let latest=currentChat(),latest.same(as:chat),latest.input.isEmpty,
                   self.foregroundAllowed() else {
@@ -189,16 +228,16 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             guard let selected=matches.first else {self.busy=false;self.clear("当前会话没有可核对的私聊草稿（需标题及可见原消息同时匹配）");return}
             self.request("/api/tasks/"+selected.id) { data in
                 self.busy=false
+                guard self.epoch == requestedEpoch else {return}
                 guard let data=data,let full=try? JSONDecoder().decode(ReplyTask.self,from:data),
                       full.status == "review",full.version == selected.version,
                       let draft=full.draft,!draft.isEmpty,
                       let now=currentChat(),now.same(as:chat),now.input.isEmpty,
                       self.foregroundAllowed() else {self.clear("草稿或当前会话已变化，重新匹配中");return}
                 self.task=full;self.snapshot=now
-                self.heading.stringValue="建议回复 · \(now.title) · 仅你可见，尚未发送"
-                self.suggestion.string=draft;self.adopt.title="采纳到\(now.title)的输入框"
-                self.adopt.toolTip="仅填入当前私聊输入框，由你手动发送"
-                self.adopt.isEnabled = !self.adoptionPending;guard self.position(now) else {self.clear("窗口外侧空间不足，建议已收起；可缩小钉钉窗口或打开审核页面");return};self.panel.orderFrontRegardless()
+                self.suggestion.stringValue=draft;self.adopt.title="采纳到\(now.title)的输入框"
+                self.adopt.toolTip="完整建议（采纳仅填入，不发送）：\n"+draft
+                self.adopt.isEnabled = !self.adoptionPending;guard self.position(now) else {self.clear("输入框可见空间不足，灰色建议已隐藏");return};self.panel.orderFrontRegardless();self.actionPanel.orderFrontRegardless()
                 self.status="已匹配私聊草稿与空输入框；点击对应收件人的采纳按钮仅填入文字";self.report()
             }
         }
@@ -206,11 +245,12 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     @discardableResult func position(_ chat: ChatSnapshot) -> Bool {
         let primaryHeight=NSScreen.screens.first?.frame.height ?? 0
         let editor=NSRect(x:chat.rect.minX,y:primaryHeight-chat.rect.maxY,width:chat.rect.width,height:chat.rect.height)
-        guard let axWindow=frame(chat.window) else {return false}
-        let window=NSRect(x:axWindow.minX,y:primaryHeight-axWindow.maxY,width:axWindow.width,height:axWindow.height)
         guard let screen=NSScreen.screens.first(where: { $0.frame.intersects(editor) })?.visibleFrame,
-              let rect=suggestionFrame(editor:editor,window:window,screen:screen,size:panel.frame.size) else {return false}
-        panel.setFrameOrigin(rect.origin)
+              let layout=inlineSuggestionLayout(editor:editor,screen:screen) else {return false}
+        panel.setFrame(layout.text,display:true)
+        suggestion.frame=NSRect(origin:.zero,size:layout.text.size)
+        actionPanel.setFrame(layout.action,display:true)
+        adopt.frame=NSRect(origin:.zero,size:layout.action.size)
         return true
     }
     func request(_ path: String, completion:@escaping(Data?)->Void) {
