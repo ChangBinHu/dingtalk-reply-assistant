@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 @main struct PolicyTests {
  static func main() throws {
@@ -20,6 +21,13 @@ import Foundation
         var flags = Array(repeating:true,count:6); flags[n] = false
         assert(!mayAdopt(sameConversation:flags[0],sameEditor:flags[1],empty:flags[2],confirmed:flags[3],frontmost:flags[4],versionMatches:flags[5]))
     }
+    let screen=CGRect(x:-1500,y:-300,width:1500,height:1000)
+    let editor=CGRect(x:-900,y:-200,width:600,height:150)
+    let size=CGSize(width:490,height:116)
+    let placed=suggestionFrame(editor:editor,screen:screen,size:size)!
+    assert(!placed.intersects(editor) && placed.minY >= editor.maxY+56)
+    assert(suggestionFrame(editor:CGRect(x:-900,y:600,width:600,height:80),screen:screen,size:size) == nil)
+    assert(suggestionFrame(editor:editor,screen:CGRect(x:0,y:0,width:400,height:800),size:size) == nil)
     print("PASS: conversation/message matching, ambiguity, samples, groups, adoption gates")
  }
 }

@@ -81,7 +81,7 @@ class SuggestionPanel: NSPanel {
 }
 
 class FloatingAssistant: NSObject, NSApplicationDelegate {
-    let panel = SuggestionPanel(contentRect:NSRect(x:0,y:0,width:490,height:200),
+    let panel = SuggestionPanel(contentRect:NSRect(x:0,y:0,width:490,height:116),
                                 styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let heading = NSTextField(labelWithString:"钉钉回复建议")
     let suggestion = NSTextView()
@@ -114,17 +114,20 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         view.wantsLayer=true;view.layer?.backgroundColor=NSColor.windowBackgroundColor.withAlphaComponent(0.97).cgColor
         view.layer?.cornerRadius=12;view.layer?.borderWidth=1;view.layer?.borderColor=NSColor.separatorColor.cgColor
         panel.contentView=view
-        heading.frame=NSRect(x:14,y:169,width:460,height:20);heading.font = .systemFont(ofSize:12,weight:.medium)
-        let scroll = NSScrollView(frame:NSRect(x:14,y:58,width:460,height:102))
+        heading.frame=NSRect(x:14,y:87,width:420,height:18);heading.font = .systemFont(ofSize:12,weight:.medium)
+        let scroll = NSScrollView(frame:NSRect(x:14,y:46,width:460,height:36))
         scroll.hasVerticalScroller=true;scroll.drawsBackground=false
-        suggestion.frame=NSRect(x:0,y:0,width:440,height:102)
+        suggestion.frame=NSRect(x:0,y:0,width:440,height:36)
         suggestion.isEditable=false;suggestion.isSelectable=false;suggestion.drawsBackground=false
         suggestion.textColor = .secondaryLabelColor;suggestion.font = .systemFont(ofSize:14)
         suggestion.isVerticallyResizable=true;suggestion.isHorizontallyResizable=false
         suggestion.textContainer?.widthTracksTextView=true;scroll.documentView=suggestion
-        confirm.frame=NSRect(x:14,y:16,width:310,height:24);confirm.font = .systemFont(ofSize:11);confirm.target=self;confirm.action=#selector(confirmationChanged)
-        adopt.frame=NSRect(x:328,y:12,width:148,height:30);adopt.bezelStyle = .rounded;adopt.target=self;adopt.action=#selector(accept)
-        for child in [heading,scroll,confirm,adopt] {view.addSubview(child)}
+        confirm.frame=NSRect(x:14,y:10,width:310,height:24);confirm.font = .systemFont(ofSize:11);confirm.target=self;confirm.action=#selector(confirmationChanged)
+        adopt.frame=NSRect(x:328,y:6,width:148,height:30);adopt.bezelStyle = .rounded;adopt.target=self;adopt.action=#selector(accept)
+        let dismiss=NSButton(title:"×",target:self,action:#selector(hideSuggestion))
+        dismiss.frame=NSRect(x:450,y:84,width:26,height:24);dismiss.bezelStyle = .inline
+        dismiss.toolTip="收起这条建议"
+        for child in [heading,scroll,confirm,adopt,dismiss] {view.addSubview(child)}
         timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in self?.tick() }
         tick()
     }
@@ -132,6 +135,10 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         let options=[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+    @objc func hideSuggestion() {
+        if let task=task {adopted.insert(task.id+":"+String(task.version))}
+        preview=false;clear("建议已收起")
     }
     @objc func togglePreview() {preview.toggle();clear("预览模式已切换");tick()}
     func report() {
@@ -163,11 +170,11 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             heading.stringValue="样式预览 · " + chat.title + " · 不会填入或发送"
             suggestion.string="这里会灰色展示整理好的回复建议。正式建议生成后，核对当前私聊与原消息，再点击采纳；最后由你在钉钉手动发送。"
             confirm.title="预览模式不能采纳"
-            position(chat);panel.orderFrontRegardless();status="样式预览，不读取或填入草稿";report();return
+            guard position(chat) else {clear("输入框附近空间不足，已隐藏建议");return};panel.orderFrontRegardless();status="样式预览，不读取或填入草稿";report();return
         }
         confirm.isEnabled=true
         if let previous=snapshot, !chat.same(as:previous) {clear("会话已切换，正在重新匹配")}
-        if panel.isVisible { position(chat) }
+        if panel.isVisible && !position(chat) {clear("输入框附近空间不足，已隐藏建议");return}
         guard !busy else {return};busy=true
         request("/api/tasks") { [weak self] data in
             guard let self=self else{return}
@@ -189,19 +196,18 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                 self.task=full;self.snapshot=now
                 self.heading.stringValue="建议回复 · \(now.title) · 仅你可见，尚未发送"
                 self.suggestion.string=draft;self.confirm.title="确认是与「\(now.title)」的私聊，非群聊"
-                self.confirmationChanged();self.position(now);self.panel.orderFrontRegardless()
+                self.confirmationChanged();guard self.position(now) else {self.clear("输入框附近空间不足，已隐藏建议");return};self.panel.orderFrontRegardless()
                 self.status="已匹配私聊草稿与空输入框；会话类型和收件人需你核对";self.report()
             }
         }
     }
-    func position(_ chat: ChatSnapshot) {
-        // AX coordinates use the top-left of the primary screen; AppKit uses bottom-left.
+    @discardableResult func position(_ chat: ChatSnapshot) -> Bool {
         let primaryHeight=NSScreen.screens.first?.frame.height ?? 0
         let editor=NSRect(x:chat.rect.minX,y:primaryHeight-chat.rect.maxY,width:chat.rect.width,height:chat.rect.height)
-        let screen=NSScreen.screens.first { $0.frame.intersects(editor) }?.visibleFrame ?? NSScreen.main!.visibleFrame
-        let x=min(max(editor.minX,screen.minX),screen.maxX-panel.frame.width)
-        let y=min(max(editor.maxY+6,screen.minY),screen.maxY-panel.frame.height)
-        panel.setFrameOrigin(NSPoint(x:x,y:y))
+        guard let screen=NSScreen.screens.first(where: { $0.frame.intersects(editor) })?.visibleFrame,
+              let rect=suggestionFrame(editor:editor,screen:screen,size:panel.frame.size) else {return false}
+        panel.setFrameOrigin(rect.origin)
+        return true
     }
     func request(_ path: String, completion:@escaping(Data?)->Void) {
         var request=URLRequest(url:URL(string:"http://127.0.0.1:8765"+path)!);request.timeoutInterval=4
