@@ -1,0 +1,252 @@
+import AppKit
+import ApplicationServices
+
+let dingBundle = "com.alibaba.DingTalkMac"
+func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+    return value
+}
+func string(_ element: AXUIElement, _ name: String) -> String {
+    attribute(element, name) as? String ?? ""
+}
+func children(_ element: AXUIElement) -> [AXUIElement] {
+    attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+}
+func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+    guard let value = attribute(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+func frame(_ element: AXUIElement) -> CGRect? {
+    guard let p = attribute(element, kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(),
+          let s = attribute(element, kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+    var point = CGPoint.zero, size = CGSize.zero
+    guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size),
+          size.width > 30, size.height > 10 else { return nil }
+    return CGRect(origin:point,size:size)
+}
+func walk(_ element: AXUIElement, depth: Int = 0, budget: inout Int, visit: (AXUIElement) -> Void) {
+    guard depth < 18, budget > 0 else { return }; budget -= 1
+    let role = string(element,kAXRoleAttribute)
+    if ["AXRow", "AXMenuBar", "AXMenu"].contains(role) { return }
+    visit(element)
+    for child in children(element) { walk(child, depth:depth+1, budget:&budget, visit:visit) }
+}
+struct ChatSnapshot {
+    let title: String
+    let fingerprint: String
+    let editor: AXUIElement
+    let window: AXUIElement
+    let rect: CGRect
+    let input: String
+    let messages: [String]
+    func same(as other: ChatSnapshot) -> Bool {
+        fingerprint == other.fingerprint && CFEqual(window, other.window) && CFEqual(editor, other.editor)
+    }
+}
+func currentChat() -> ChatSnapshot? {
+    guard AXIsProcessTrusted(), let app = NSRunningApplication.runningApplications(withBundleIdentifier:dingBundle).first else { return nil }
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(root, 0.3)
+    guard let window = elementAttribute(root,kAXFocusedWindowAttribute),
+          (attribute(window,kAXMinimizedAttribute) as? Bool) != true else { return nil }
+    var splits: [AXUIElement] = [], budget = 2500
+    walk(window,budget:&budget) { node in
+        if string(node,kAXIdentifierAttribute) == "ChatSplitView" { splits.append(node) }
+    }
+    guard splits.count == 1 else { return nil }
+    // These identifiers were verified on this Mac's DingTalk; unknown layouts fail closed.
+    let headers = children(splits[0]).filter { string($0,kAXRoleAttribute) == "AXStaticText" }
+    let titles = headers.filter { string($0,kAXIdentifierAttribute) == "_NS:142" }
+    let identities = headers.filter { string($0,kAXIdentifierAttribute) == "_NS:191" }
+    guard titles.count == 1, identities.count == 1 else { return nil }
+    let title = string(titles[0],kAXValueAttribute), identity = string(identities[0],kAXValueAttribute)
+    guard !title.isEmpty, !identity.isEmpty else { return nil }
+    var editors: [AXUIElement] = [], messages: [String] = []; budget = 1800
+    walk(splits[0],budget:&budget) { node in
+        guard string(node,kAXRoleAttribute) == "AXTextArea" else { return }
+        var writable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(node,kAXValueAttribute as CFString,&writable) == .success else { return }
+        if writable.boolValue { editors.append(node) }
+        else if let value = attribute(node,kAXValueAttribute) as? String { messages.append(value) }
+    }
+    guard editors.count == 1, let rect = frame(editors[0]),
+          let input = attribute(editors[0],kAXValueAttribute) as? String else { return nil }
+    return ChatSnapshot(title:title,fingerprint:title+"\n"+identity,editor:editors[0],window:window,rect:rect,input:input,messages:messages)
+}
+
+class SuggestionPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+class FloatingAssistant: NSObject, NSApplicationDelegate {
+    let panel = SuggestionPanel(contentRect:NSRect(x:0,y:0,width:490,height:200),
+                                styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+    let heading = NSTextField(labelWithString:"钉钉回复建议")
+    let suggestion = NSTextView()
+    let confirm = NSButton(checkboxWithTitle:"我已核对当前会话和原消息",target:nil,action:nil)
+    let adopt = NSButton(title:"采纳到输入框",target:nil,action:nil)
+    var statusItem: NSStatusItem!
+    var timer: Timer?
+    var snapshot: ChatSnapshot?
+    var task: ReplyTask?
+    var preview = false
+    var epoch = 0
+    var busy = false
+    var adopted = Set<String>()
+    var status = "等待钉钉聊天窗口"
+    let session = URLSession(configuration:.ephemeral)
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        statusItem = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        statusItem.button?.title = "钉答"
+        let menu = NSMenu()
+        for (title, action) in [("查看状态",#selector(showStatus)),("预览灰色建议（不填入）",#selector(togglePreview)),("授权辅助功能",#selector(permission)),("打开审核页面",#selector(openReview)),("退出悬浮助手",#selector(quit))] {
+            let item = NSMenuItem(title:title,action:action,keyEquivalent:"");item.target=self;menu.addItem(item)
+        }
+        statusItem.menu = menu
+        panel.title = "DingCode suggestion"
+        panel.level = .floating; panel.hasShadow = true; panel.isOpaque = false
+        panel.backgroundColor = .clear; panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
+        let view = NSView(frame:panel.contentView!.bounds)
+        view.wantsLayer=true;view.layer?.backgroundColor=NSColor.windowBackgroundColor.withAlphaComponent(0.97).cgColor
+        view.layer?.cornerRadius=12;view.layer?.borderWidth=1;view.layer?.borderColor=NSColor.separatorColor.cgColor
+        panel.contentView=view
+        heading.frame=NSRect(x:14,y:169,width:460,height:20);heading.font = .systemFont(ofSize:12,weight:.medium)
+        let scroll = NSScrollView(frame:NSRect(x:14,y:58,width:460,height:102))
+        scroll.hasVerticalScroller=true;scroll.drawsBackground=false
+        suggestion.frame=NSRect(x:0,y:0,width:440,height:102)
+        suggestion.isEditable=false;suggestion.isSelectable=false;suggestion.drawsBackground=false
+        suggestion.textColor = .secondaryLabelColor;suggestion.font = .systemFont(ofSize:14)
+        suggestion.isVerticallyResizable=true;suggestion.isHorizontallyResizable=false
+        suggestion.textContainer?.widthTracksTextView=true;scroll.documentView=suggestion
+        confirm.frame=NSRect(x:14,y:16,width:310,height:24);confirm.font = .systemFont(ofSize:11);confirm.target=self;confirm.action=#selector(confirmationChanged)
+        adopt.frame=NSRect(x:328,y:12,width:148,height:30);adopt.bezelStyle = .rounded;adopt.target=self;adopt.action=#selector(accept)
+        for child in [heading,scroll,confirm,adopt] {view.addSubview(child)}
+        timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in self?.tick() }
+        tick()
+    }
+    @objc func permission() {
+        let options=[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+        NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+    @objc func togglePreview() {preview.toggle();clear("预览模式已切换");tick()}
+    func report() {
+        let directory=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/DingCodeAssistant")
+        let value:[String:Any] = ["status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"preview":preview]
+        if let data=try? JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]) {
+            let path=directory.appendingPathComponent("floating-status.json")
+            try? data.write(to:path,options:.atomic)
+            try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:path.path)
+        }
+    }
+    @objc func openReview() {NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765")!)}
+    @objc func quit() {NSApp.terminate(nil)}
+    @objc func showStatus() {
+        let alert=NSAlert();alert.messageText="钉钉悬浮助手";alert.informativeText=status+"\n灰色建议仅在匹配的私聊窗口显示。采纳只填字，不发送。";alert.runModal()
+    }
+    func clear(_ reason: String) {
+        epoch += 1
+        status=reason;statusItem.button?.toolTip=reason;panel.orderOut(nil)
+        snapshot=nil;task=nil;confirm.state = .off;adopt.isEnabled=false;report()
+    }
+    func tick() {
+        guard AXIsProcessTrusted() else {clear("需要辅助功能权限：点击菜单中的授权辅助功能");return}
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == dingBundle else {clear("切到钉钉聊天窗口后显示建议");return}
+        guard let chat=currentChat() else {clear("未识别到支持的聊天标题和输入框");return}
+        guard chat.input.isEmpty else {clear("输入框已有文字，保留原内容，不覆盖");return}
+        if preview {
+            task=nil;snapshot=chat;confirm.state = .off;confirm.isEnabled=false;adopt.isEnabled=false
+            heading.stringValue="样式预览 · " + chat.title + " · 不会填入或发送"
+            suggestion.string="这里会灰色展示整理好的回复建议。正式建议生成后，核对当前私聊与原消息，再点击采纳；最后由你在钉钉手动发送。"
+            confirm.title="预览模式不能采纳"
+            position(chat);panel.orderFrontRegardless();status="样式预览，不读取或填入草稿";report();return
+        }
+        confirm.isEnabled=true
+        if let previous=snapshot, !chat.same(as:previous) {clear("会话已切换，正在重新匹配")}
+        if panel.isVisible { position(chat) }
+        guard !busy else {return};busy=true
+        request("/api/tasks") { [weak self] data in
+            guard let self=self else{return}
+            guard let data=data, let tasks=try? JSONDecoder().decode([ReplyTask].self,from:data),
+                  let latest=currentChat(),latest.same(as:chat),latest.input.isEmpty,
+                  NSWorkspace.shared.frontmostApplication?.bundleIdentifier == dingBundle else {
+                self.busy=false;self.clear("无法获取草稿或当前会话已变化");return
+            }
+            let matches=candidates(tasks,title:chat.title,visible:chat.messages).filter { !self.adopted.contains($0.id+":"+String($0.version)) }
+            guard let selected=matches.first else {self.busy=false;self.clear("当前会话没有可核对的私聊草稿（需标题及可见原消息同时匹配）");return}
+            self.request("/api/tasks/"+selected.id) { data in
+                self.busy=false
+                guard let data=data,let full=try? JSONDecoder().decode(ReplyTask.self,from:data),
+                      full.status == "review",full.version == selected.version,
+                      let draft=full.draft,!draft.isEmpty,
+                      let now=currentChat(),now.same(as:chat),now.input.isEmpty,
+                      NSWorkspace.shared.frontmostApplication?.bundleIdentifier == dingBundle else {self.clear("草稿或当前会话已变化，重新匹配中");return}
+                if self.task?.id != full.id || self.task?.version != full.version || self.snapshot?.same(as:now) != true {self.confirm.state = .off}
+                self.task=full;self.snapshot=now
+                self.heading.stringValue="建议回复 · \(now.title) · 仅你可见，尚未发送"
+                self.suggestion.string=draft;self.confirm.title="确认是与「\(now.title)」的私聊，非群聊"
+                self.confirmationChanged();self.position(now);self.panel.orderFrontRegardless()
+                self.status="已匹配私聊草稿与空输入框；会话类型和收件人需你核对";self.report()
+            }
+        }
+    }
+    func position(_ chat: ChatSnapshot) {
+        // AX coordinates use the top-left of the primary screen; AppKit uses bottom-left.
+        let primaryHeight=NSScreen.screens.first?.frame.height ?? 0
+        let editor=NSRect(x:chat.rect.minX,y:primaryHeight-chat.rect.maxY,width:chat.rect.width,height:chat.rect.height)
+        let screen=NSScreen.screens.first { $0.frame.intersects(editor) }?.visibleFrame ?? NSScreen.main!.visibleFrame
+        let x=min(max(editor.minX,screen.minX),screen.maxX-panel.frame.width)
+        let y=min(max(editor.maxY+6,screen.minY),screen.maxY-panel.frame.height)
+        panel.setFrameOrigin(NSPoint(x:x,y:y))
+    }
+    func request(_ path: String, completion:@escaping(Data?)->Void) {
+        var request=URLRequest(url:URL(string:"http://127.0.0.1:8765"+path)!);request.timeoutInterval=4
+        session.dataTask(with:request) { data,response,_ in
+            let valid=(response as? HTTPURLResponse)?.statusCode == 200 && (data?.count ?? 0)<4_000_000
+            DispatchQueue.main.async {completion(valid ? data:nil)}
+        }.resume()
+    }
+    @objc func confirmationChanged() {adopt.isEnabled=confirm.state == .on && task != nil}
+    @objc func accept() {
+        guard let before=snapshot,let expected=task,confirm.state == .on else {return}
+        let approvedEpoch = epoch
+        // Consume this confirmation before asynchronous version validation.
+        confirm.state = .off;adopt.isEnabled=false
+        request("/api/tasks/"+expected.id) { [weak self] data in
+            guard let self=self,self.epoch == approvedEpoch,let data=data,let fresh=try? JSONDecoder().decode(ReplyTask.self,from:data),
+                  let now=currentChat(),let draft=fresh.draft,!draft.isEmpty,
+                  mayAdopt(sameConversation:now.same(as:before),sameEditor:CFEqual(now.editor,before.editor),
+                           empty:now.input.isEmpty,confirmed:true,
+                           frontmost:NSWorkspace.shared.frontmostApplication?.bundleIdentifier == dingBundle,
+                           versionMatches:fresh.id == expected.id && fresh.version == expected.version && fresh.status == "review" && fresh.draft == expected.draft),
+                  candidates([fresh],title:now.title,visible:now.messages).count == 1 else {
+                self?.clear("采纳已取消：会话、输入内容或草稿发生变化");return
+            }
+            // Direct AX assignment only. No clipboard, keystrokes, Enter, or send endpoint.
+            let result=AXUIElementSetAttributeValue(now.editor,kAXValueAttribute as CFString,draft as CFString)
+            if result == .success && string(now.editor,kAXValueAttribute) == draft {
+                self.adopted.insert(fresh.id+":"+String(fresh.version))
+                self.clear("已填入输入框，请在钉钉手动发送；本助手不会判定为已发送")
+            } else {self.clear("填入未得到确认，请查看输入框；不会自动重试")}
+        }
+    }
+}
+
+@main struct Main {
+    static func main() {
+        if CommandLine.arguments.contains("--probe") {
+            let chat=currentChat()
+            let result:[String:Any] = ["trusted":AXIsProcessTrusted(),"chatRecognized":chat != nil,
+                "title":chat?.title ?? "","editorEmpty":chat?.input.isEmpty ?? false,
+                "editorWritable":chat != nil,"visibleMessageCount":chat?.messages.count ?? 0,
+                "stablePublicConversationID":false]
+            if let data=try? JSONSerialization.data(withJSONObject:result,options:[.sortedKeys]),let text=String(data:data,encoding:.utf8){print(text)}
+            return
+        }
+        let app=NSApplication.shared;let delegate=FloatingAssistant();app.delegate=delegate;app.run()
+    }
+}
