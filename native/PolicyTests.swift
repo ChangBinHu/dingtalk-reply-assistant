@@ -8,6 +8,18 @@ import CoreGraphics
         row.merge(overrides) { _, new in new }
         return try JSONDecoder().decode(ReplyTask.self, from: JSONSerialization.data(withJSONObject: row))
     }
+    var visibility=ReminderVisibility()
+    visibility.markViewed("read")
+    visibility.hide("manual")
+    assert(visibility.isHidden("read") && visibility.isHidden("manual"))
+    visibility.restoreHidden()
+    assert(visibility.isHidden("read") && !visibility.isHidden("manual"))
+    assert(!visibility.isHidden("new-message"))
+    visibility.hide("hidden-before-clear")
+    visibility.markAllViewed(["current", "hidden-before-clear"])
+    visibility.restoreHidden()
+    assert(visibility.viewed.isSuperset(of:["current", "hidden-before-clear"]))
+    assert(visibility.hidden.isEmpty && !visibility.isHidden("later-message"))
     let prefetchedTask = try task(["draft":"建议"])
     let prefetch = DisplayPrefetch(reply:CheckedReply(verified:true,task:prefetchedTask),completedAt:10)
     assert(prefetch.matches(prefetchedTask,now:12))

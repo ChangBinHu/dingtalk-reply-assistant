@@ -13,6 +13,7 @@ from .dingtalk import own_open_id, recent_reply_messages, is_system_private
 from .analysis import Analyzer
 from .auth import DwsAuth
 from .account_cache import AccountCache
+from .conversation_cache import ConversationCache
 from .config import Config
 from .dingtalk import Listener, consume_specs, identity, send_message, conversation_link
 from .store import Conflict, Store
@@ -33,6 +34,8 @@ class Service:
         self.memory_offset = 0
         self.reply_check_lock = threading.Lock()
         self.account_cache = AccountCache(lambda profile: identity(profile))
+        self.conversation_cache = ConversationCache(lambda task: conversation_link(task), state_dir/'conversation-cache.json')
+        self.started = False
         self.token = secrets.token_urlsafe(32)
         self.sender = sender or send_message
         self.analyzer = analyzer or Analyzer()
@@ -47,10 +50,11 @@ class Service:
         self.listen_enabled = False
         self.retry_timer = None
         self.retry_delay = 2
-        self.auth = DwsAuth(self.restart_listeners)
+        self.auth = DwsAuth(self.on_login_success)
 
     def start(self, listen=True):
         self.listen_enabled = listen
+        self.started = True
         self.store.recover()
         for task in self.store.list():
             if task['source'] == 'live' and task['status'] in ACTIVE and is_acknowledgement(task['text']):
@@ -64,6 +68,10 @@ class Service:
             self.restart_listeners()
             self.memory_worker = threading.Thread(target=self.learn_replies, daemon=True, name="reply-memory")
             self.memory_worker.start()
+
+    def on_login_success(self):
+        self.conversation_cache.clear()
+        self.restart_listeners()
 
     def restart_listeners(self):
         self.account_cache.clear()
@@ -197,13 +205,14 @@ class Service:
             account = self.account_cache.get(task['profile'], fresh=not display)
             canonical = account.get('corp_id', '')+':'+account.get('user_id', '')
             if not account.get('user_id') or task['profile'] not in (account['corp_id'], canonical):
+                self.conversation_cache.clear()
                 raise ValueError('无法核对任务账号，暂停展示建议')
             scoped = dict(task, profile=canonical)
             # Independent reads after verifying the account. No display-result cache:
             # adoption always queries current account and message state again.
             with ThreadPoolExecutor(max_workers=3, thread_name_prefix='reply-check') as pool:
                 own_future = pool.submit(own_open_id, canonical, account['user_id'])
-                link_future = pool.submit(conversation_link, scoped)
+                link_future = pool.submit(self.conversation_cache.get, scoped, fresh=not display)
                 messages_future = pool.submit(recent_reply_messages, scoped)
                 own, link, messages = own_future.result(), link_future.result(), messages_future.result()
             cid = parse_qs(urlsplit(link['url']).query).get('openConversationId', [''])[0]
@@ -242,6 +251,8 @@ class Service:
                 except Conflict:
                     pass
             return
+        if self.started and task['status'] in ACTIVE:
+            self.conversation_cache.warm(task)
         self.wake.set()
 
     def sample(self, text):
@@ -296,7 +307,7 @@ class Service:
         return self.store.sent(task_id, receipt)
 
     def conversation(self, task_id):
-        return conversation_link(self.store.get(task_id))
+        return self.conversation_cache.get(self.store.get(task_id))
 
     def activity(self):
         cfg = self.config.get()
@@ -305,8 +316,7 @@ class Service:
             return result
         phases = {'queued': '发现待处理消息', 'analyzing': '处理中', 'review': '待确认',
                   'needs_project': '需要介入', 'failed': '需要介入', 'send_unknown': '需要介入'}
-        tasks = sorted((t for t in self.store.list() if t['source'] == 'live' and t['status'] in phases),
-                       key=lambda t: t['updated'], reverse=True)
+        tasks = [t for t in self.store.latest_live_conversations() if t['status'] in phases]
         result['total'] = len(tasks)
         for task in tasks:
             status = task['status']
@@ -328,6 +338,8 @@ class Service:
                 'model_note': '问题及选中的代码片段会发送给 Codex 模型服务进行分析。'}
 
     def stop(self):
+        self.started = False
+        self.conversation_cache.close()
         self.auth.close()
         self.stop_event.set()
         self.wake.set()

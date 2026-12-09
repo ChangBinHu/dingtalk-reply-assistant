@@ -67,6 +67,18 @@ class Store:
                     SELECT id FROM tasks WHERE status IN ('sent','dismissed','resolved') ORDER BY created DESC LIMIT ?)
                 ORDER BY created DESC''', (limit,))]
 
+    def latest_live_conversations(self):
+        # Select before filtering status, so completing the newest message never
+        # exposes an older pending reminder. Do not use list()'s history limit.
+        with self.db() as db:
+            return [self.unpack(r) for r in db.execute('''SELECT * FROM tasks WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY profile, kind, target ORDER BY created DESC, rowid DESC
+                    ) AS position FROM tasks WHERE source='live'
+                ) WHERE position=1
+            ) ORDER BY created DESC, rowid DESC''')]
+
     def next_queued(self):
         with self.db() as db:
             row = db.execute("SELECT * FROM tasks WHERE status='queued' ORDER BY created LIMIT 1").fetchone()

@@ -88,7 +88,17 @@ final class DesktopAssistant: NSObject {
     private var listScroll: NSScrollView?
     private var savedScroll: CGFloat=0
     private var compact=false
-    private var hiddenVersions=UserDefaults.standard.dictionary(forKey:"hiddenActivityVersions") as? [String:Int] ?? [:]
+    private var visibility:ReminderVisibility = {
+        let defaults=UserDefaults.standard
+        let legacy=defaults.dictionary(forKey:"hiddenActivityVersions") ?? [:]
+        return ReminderVisibility(viewed:Set(defaults.stringArray(forKey:"viewedActivityIDs") ?? []),
+            hidden:Set(defaults.stringArray(forKey:"hiddenActivityIDs") ?? []).union(legacy.keys))
+    }()
+    private func saveVisibility() {
+        UserDefaults.standard.set(Array(visibility.viewed),forKey:"viewedActivityIDs")
+        UserDefaults.standard.set(Array(visibility.hidden),forKey:"hiddenActivityIDs")
+        UserDefaults.standard.removeObject(forKey:"hiddenActivityVersions")
+    }
     private var collapsed=UserDefaults.standard.bool(forKey:"activityCollapsed")
     private let session=URLSession(configuration:.ephemeral)
     var visible: Bool {panel.isVisible}
@@ -134,7 +144,7 @@ final class DesktopAssistant: NSObject {
             _=viewedTracker.observe(keys:[],context:"",now:now);return false
         }
         let matching=next.items.filter {item in
-            hiddenVersions[item.id] != item.version &&
+            !visibility.isHidden(item.id) &&
             reminderMessageVisible(kind:item.kind,sender:item.sender,text:item.text,title:chat.title,
                 isGroup:chat.fingerprint.contains("归属于"),visible:chat.viewedMessages)
         }
@@ -142,10 +152,10 @@ final class DesktopAssistant: NSObject {
         guard Set(matching.map {$0.profile+":"+$0.target}).count == 1 else {
             _=viewedTracker.observe(keys:[],context:chat.fingerprint,now:now);return false
         }
-        let ready=viewedTracker.observe(keys:Set(matching.map {$0.id+":"+String($0.version)}),context:chat.fingerprint,now:now)
+        let ready=viewedTracker.observe(keys:Set(matching.map {$0.id}),context:chat.fingerprint,now:now)
         guard !ready.isEmpty else {return false}
-        for item in matching where ready.contains(item.id+":"+String(item.version)) {hiddenVersions[item.id]=item.version}
-        UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
+        for item in matching where ready.contains(item.id) {visibility.markViewed(item.id)}
+        saveVisibility()
         return true
     }
     // Diagnostic state contains only counts, never conversation content.
@@ -154,7 +164,7 @@ final class DesktopAssistant: NSObject {
     private func reportReminderState(_ event: String, visibleCount: Int) {
         let value: [String:Any] = ["event":event,"lastAction":lastReminderAction,
             "actionCount":reminderActionCount,"visibleCount":visibleCount,
-            "hiddenCount":hiddenVersions.count,"time":Date().timeIntervalSince1970]
+            "hiddenCount":visibility.hidden.count,"viewedCount":visibility.viewed.count,"time":Date().timeIntervalSince1970]
         let directory=FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/DingCodeAssistant")
         guard let data=try? JSONSerialization.data(withJSONObject:value) else {return}
@@ -172,9 +182,9 @@ final class DesktopAssistant: NSObject {
         return clip
     }
     private func render(_ next: ActivityFeed) {
-        let items=next.items.filter {hiddenVersions[$0.id] != $0.version}
+        let items=next.items.filter {!visibility.isHidden($0.id)}
         reportReminderState("render",visibleCount:items.count)
-        let hiddenCount=next.items.count-items.count
+        let hiddenCount=next.items.filter {visibility.hidden.contains($0.id) && !visibility.viewed.contains($0.id)}.count
         let rows=collapsed ? 0 : min(3,items.count)
         let avatarHeight: CGFloat=next.show_avatar ? 88 : 0
         let height=CGFloat(rows)*110+64+avatarHeight
@@ -228,7 +238,7 @@ final class DesktopAssistant: NSObject {
         if !items.isEmpty {
             let clear=NSButton(title:"清空",target:self,action:#selector(clearReminders))
             clear.bezelStyle = .inline;clear.frame=NSRect(x:174,y:top-36,width:48,height:22)
-            clear.toolTip="收起当前全部提醒，保留后台任务和草稿";card.addSubview(clear)
+            clear.toolTip="将当前全部提醒标记为已查看，恢复不会重新显示；保留后台任务和草稿";card.addSubview(clear)
         }
         if hiddenCount>0 {
             let restore=NSButton(title:"恢复",target:self,action:#selector(restoreReminders))
@@ -261,7 +271,7 @@ final class DesktopAssistant: NSObject {
                 let close=roundButton(symbol:"xmark",label:"隐藏提醒："+item.sender,
                     frame:NSRect(x:6,y:CGFloat(index)*110,width:24,height:24),action:#selector(hideReminder(_:)))
                 close.identifier=NSUserInterfaceItemIdentifier(item.id)
-                close.toolTip="隐藏本次提醒，任务仍保留；有新进展时重新提醒";document.addSubview(close)
+                close.toolTip="隐藏这条消息的提醒，任务仍保留；新消息会正常提醒";document.addSubview(close)
             }
             scroll.documentView=document;card.addSubview(scroll);listScroll=scroll
             scroll.contentView.scroll(to:NSPoint(x:0,y:min(savedScroll,max(0,document.frame.height-scroll.contentView.bounds.height))))
@@ -284,15 +294,15 @@ final class DesktopAssistant: NSObject {
         guard let id=sender.identifier?.rawValue,let feed=feed,
               let item=feed.items.first(where:{$0.id == id}) else {return}
         lastReminderAction="hide";reminderActionCount+=1
-        hiddenVersions[id]=item.version
-        UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
+        visibility.hide(item.id)
+        saveVisibility()
         render(feed)
     }
     @objc private func clearReminders() {
         guard let feed=feed else {return}
         lastReminderAction="clear";reminderActionCount+=1
-        for item in feed.items {hiddenVersions[item.id]=item.version}
-        UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
+        visibility.markAllViewed(feed.items.map { $0.id })
+        saveVisibility()
         render(feed)
     }
     @objc private func restoreReminders() {
@@ -300,7 +310,7 @@ final class DesktopAssistant: NSObject {
         collapsed=false;UserDefaults.standard.set(false,forKey:"activityCollapsed")
         restorePauseUntil=ProcessInfo.processInfo.systemUptime+30
         viewedTracker=ViewedReminderTracker()
-        hiddenVersions.removeAll();UserDefaults.standard.removeObject(forKey:"hiddenActivityVersions")
+        visibility.restoreHidden();saveVisibility()
         if let feed=feed {render(feed)}
     }
     @objc private func toggle() {
@@ -323,9 +333,9 @@ final class DesktopAssistant: NSObject {
                    parts.scheme == "dingtalk",parts.host == "dingtalkclient",parts.path == "/page/conversation",
                    parts.queryItems?.count == 1,parts.queryItems?.first?.name == "openConversationId",
                    NSWorkspace.shared.open(url) {
-                    // Dismiss only the version that was clicked, never a newer result.
-                    self.hiddenVersions[id]=opened.version
-                    UserDefaults.standard.set(self.hiddenVersions,forKey:"hiddenActivityVersions")
+                    // Keep this message viewed across draft revisions; new messages have new IDs.
+                    self.visibility.markViewed(id)
+                    self.saveVisibility()
                     self.onNavigate?(ReplyNavigation(id:id,version:opened.version,kind:opened.kind,
                         target:opened.target,profile:opened.profile,title:value?["title"] as? String ?? ""))
                     self.collapsed=true

@@ -194,3 +194,14 @@ struct DisplayPrefetch {
             checked.profile == task.profile && checked.target == task.target && checked.kind == task.kind
     }
 }
+
+// Message IDs are stable across draft revisions; viewed items cannot be restored.
+struct ReminderVisibility {
+    var viewed:Set<String> = []
+    var hidden:Set<String> = []
+    func isHidden(_ id:String) -> Bool {viewed.contains(id) || hidden.contains(id)}
+    mutating func markViewed(_ id:String) {viewed.insert(id);hidden.remove(id)}
+    mutating func markAllViewed(_ ids:[String]) {for id in ids {markViewed(id)}}
+    mutating func hide(_ id:String) {if !viewed.contains(id) {hidden.insert(id)}}
+    mutating func restoreHidden() {hidden.removeAll()}
+}

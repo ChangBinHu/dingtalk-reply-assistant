@@ -9,7 +9,7 @@ class ActivityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             service=Service(Path(tmp))
             for n, status in enumerate(['queued','analyzing','review','needs_project','failed','sent','dismissed']):
-                task=service.store.ingest(dict(key=str(n),kind='group',target='cid',sender='同事',
+                task=service.store.ingest(dict(key=str(n),kind='group',target='cid'+str(n),sender='同事',
                                               text='问题',source='live'))
                 service.store.update(task['id'],{'queued'},{'status':status,'draft':'答'*300})
             service.sample('试运行')
@@ -18,7 +18,7 @@ class ActivityTests(unittest.TestCase):
             self.assertEqual(len(result['items']),5)
             self.assertTrue(all(len(x['detail'])<=121 for x in result['items']))
             self.assertEqual({x['phase'] for x in result['items']},{'发现待处理消息','处理中','待确认','需要介入'})
-            self.assertEqual(result['items'][0]['target'],'cid')
+            self.assertTrue(result['items'][0]['target'].startswith('cid'))
             self.assertEqual(result['items'][0]['text'],'问题')
 
     def test_message_progress_updates_same_task_without_sending(self):
@@ -46,3 +46,29 @@ class ActivityTests(unittest.TestCase):
             self.assertFalse(result['show_avatar'])
             self.assertEqual(result['items'],[])
             self.assertEqual(result['total'],0)
+
+    def test_latest_per_conversation_not_sender_or_analysis_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service=Service(Path(tmp))
+            def add(key, kind, target, sender, profile='corp:me'):
+                return service.store.ingest(dict(key=key,kind=kind,target=target,sender=sender,
+                    text='问题'+key,source='live',profile=profile))
+            old=add('old','private','peer','同事')
+            new=add('new','private','peer','同事')
+            group_old=add('group-old','group','cid','甲')
+            group_new=add('group-new','group','cid','乙')
+            other=add('other-group','group','cid-other','乙')
+            account=add('other-account','private','peer','同事','other:me')
+            service.store.update(old['id'],{'queued'},{'status':'review','draft':'旧消息刚完成分析'})
+            result=service.activity()
+            self.assertEqual(result['total'],4)
+            self.assertEqual({x['id'] for x in result['items']},{new['id'],group_new['id'],other['id'],account['id']})
+            self.assertEqual(len(service.store.list()),6)
+
+    def test_completed_latest_does_not_bring_back_older_reminder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service=Service(Path(tmp))
+            for key in ['old','new']:
+                latest=service.store.ingest(dict(key=key,kind='private',target='peer',sender='同事',text='问题',source='live'))
+            service.store.dismiss(latest['id'],latest['version'])
+            self.assertEqual(service.activity()['items'],[])

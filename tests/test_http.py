@@ -163,8 +163,11 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(code,200)
             self.assertEqual(resolve.call_args.args[0]['target'],'real-user')
             self.assertEqual(resolve.call_args.args[0]['profile'],'stored-corp')
+            self.assertEqual(self.request('GET',path)[0],200)
+            self.assertEqual(resolve.call_count,1)
         self.assertEqual(self.service.store.get(task['id']),task)
         self.assertFalse(self.sent)
+        self.service.conversation_cache.clear()
         with patch('assistant_app.service.conversation_link',side_effect=ValueError('解析失败')):
             code,data=self.request('GET',path)
             self.assertEqual((code,data['error']),(400,'解析失败'))
