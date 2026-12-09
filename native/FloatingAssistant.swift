@@ -89,6 +89,9 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     let adopt = NSButton(title:"采纳到输入框",target:nil,action:nil)
     var statusItem: NSStatusItem!
     var timer: Timer?
+    var keyTap: CFMachPort?
+    var keySource: CFRunLoopSource?
+    var enterGestures: [Int64:EnterAdoptionGesture] = [:]
     var eventMonitor: Any?
     var localEventMonitor: Any?
     var activationObserver: NSObjectProtocol?
@@ -131,7 +134,8 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         adopt.contentTintColor = .secondaryLabelColor
         adopt.target=self;adopt.action=#selector(accept)
         actionPanel.contentView?.addSubview(adopt)
-        // Observe typing only: never consume, modify, or synthesize key events.
+        installEnterTap()
+        // Mouse and fallback typing observation; no synthesized keys.
         eventMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.keyDown,.leftMouseDown,.scrollWheel]) { [weak self] event in
             self?.observeInteraction(event)
         }
@@ -144,6 +148,62 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         }
         timer=Timer.scheduledTimer(withTimeInterval:0.3,repeats:true) { [weak self] _ in self?.tick() }
         tick()
+    }
+    func installEnterTap() {
+        let mask=(CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
+        keyTap=CGEvent.tapCreate(tap:.cgSessionEventTap,place:.headInsertEventTap,options:.defaultTap,
+            eventsOfInterest:mask,callback:{ _, type, event, context in
+                guard let context=context else {return Unmanaged.passUnretained(event)}
+                let owner=Unmanaged<FloatingAssistant>.fromOpaque(context).takeUnretainedValue()
+                return owner.handleKey(type,event) ? nil : Unmanaged.passUnretained(event)
+            },userInfo:Unmanaged.passUnretained(self).toOpaque())
+        if let tap=keyTap {
+            keySource=CFMachPortCreateRunLoopSource(kCFAllocatorDefault,tap,0)
+            CFRunLoopAddSource(CFRunLoopGetMain(),keySource,.commonModes)
+            CGEvent.tapEnable(tap:tap,enable:true)
+        }
+    }
+    var enterAvailable: Bool {
+        guard let tap=keyTap else {return false}
+        return CGEvent.tapIsEnabled(tap:tap)
+    }
+    func focusedEmptyEditor() -> Bool {
+        guard let chat=snapshot,
+              let app=NSRunningApplication.runningApplications(withBundleIdentifier:dingBundle).first else {return false}
+        let root=AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root,0.05)
+        guard let focused=elementAttribute(root,kAXFocusedUIElementAttribute),CFEqual(focused,chat.editor),
+              let value=attribute(focused,kAXValueAttribute) as? String else {return false}
+        return value.isEmpty
+    }
+    // Runs on the main run loop. Only the first eligible Enter is consumed;
+    // a later independent Enter after filling is handled by DingTalk itself.
+    func handleKey(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            clear("回车采纳已暂停，请使用采纳按钮")
+            if let tap=keyTap {CGEvent.tapEnable(tap:tap,enable:true)}
+            return false
+        }
+        let key=event.getIntegerValueField(.keyboardEventKeycode)
+        let isReturn=key == 36 || key == 76
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == dingBundle else {
+            if type == .keyUp {enterGestures[key]=nil}
+            return false
+        }
+        guard isReturn else {
+            if type == .keyDown, let observed=NSEvent(cgEvent:event) {observeInteraction(observed)}
+            return false
+        }
+        let plain=event.flags.intersection([.maskCommand,.maskControl,.maskAlternate,.maskShift]).isEmpty
+        let eligible=type == .keyDown && plain && panel.isVisible && !preview && adopt.isEnabled && task != nil && focusedEmptyEditor()
+        var gesture=enterGestures[key] ?? EnterAdoptionGesture()
+        let decision=gesture.handle(down:type == .keyDown,
+            repeatKey:event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+            eligible:eligible,pending:adoptionPending,plain:plain)
+        enterGestures[key]=gesture
+        if decision == .adopt {accept()}
+        if decision == .pass, type == .keyDown, let observed=NSEvent(cgEvent:event) {observeInteraction(observed)}
+        return decision != .pass
     }
     func observeInteraction(_ event: NSEvent) {
         guard panel.isVisible, let chat=snapshot, foregroundAllowed() else {return}
@@ -161,6 +221,8 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        if let tap=keyTap {CGEvent.tapEnable(tap:tap,enable:false);CFMachPortInvalidate(tap)}
+        if let source=keySource {CFRunLoopRemoveSource(CFRunLoopGetMain(),source,.commonModes)}
         if let eventMonitor=eventMonitor {NSEvent.removeMonitor(eventMonitor)}
         if let localEventMonitor=localEventMonitor {NSEvent.removeMonitor(localEventMonitor)}
         if let activationObserver=activationObserver {NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)}
@@ -177,7 +239,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     @objc func togglePreview() {preview.toggle();suppressedChat=nil;clear("预览模式已切换");tick()}
     func report() {
         let directory=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/DingCodeAssistant")
-        let value:[String:Any] = ["status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","preview":preview]
+        let value:[String:Any] = ["status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","enterAdoptionAvailable":enterAvailable,"preview":preview]
         if let data=try? JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]) {
             let path=directory.appendingPathComponent("floating-status.json")
             try? data.write(to:path,options:.atomic)
@@ -235,7 +297,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                       let now=currentChat(),now.same(as:chat),now.input.isEmpty,
                       self.foregroundAllowed() else {self.clear("草稿或当前会话已变化，重新匹配中");return}
                 self.task=full;self.snapshot=now
-                self.suggestion.stringValue=draft;self.adopt.title="采纳到\(now.title)的输入框"
+                self.suggestion.stringValue=draft;self.adopt.title=(self.enterAvailable ? "↵ " : "")+"采纳到\(now.title)的输入框"
                 self.adopt.toolTip="完整建议（采纳仅填入，不发送）：\n"+draft
                 self.adopt.isEnabled = !self.adoptionPending;guard self.position(now) else {self.clear("输入框可见空间不足，灰色建议已隐藏");return};self.panel.orderFrontRegardless();self.actionPanel.orderFrontRegardless()
                 self.status="已匹配私聊草稿与空输入框；点击对应收件人的采纳按钮仅填入文字";self.report()
@@ -263,7 +325,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     @objc func accept() {
         guard !adoptionPending, !preview, adopt.isEnabled, let before=snapshot,let expected=task else {return}
         let approvedEpoch = epoch
-        // The named button click confirms this exact draft and destination.
+        // The named button or consumed Enter confirms this draft and destination.
         adoptionPending=true;adopt.isEnabled=false
         request("/api/tasks/"+expected.id) { [weak self] data in
             guard let self=self else {return}

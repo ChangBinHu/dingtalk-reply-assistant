@@ -51,3 +51,21 @@ func allowedForeground(_ current: String?, ownBundle: String?, hasPanel: Bool) -
     guard let current=current else {return false}
     return current == "com.alibaba.DingTalkMac" || (hasPanel && ownBundle != nil && current == ownBundle)
 }
+
+// One physical Enter gesture must never both adopt and reach DingTalk.
+struct EnterAdoptionGesture {
+    enum Decision { case pass, consume, adopt }
+    private var held = false
+    mutating func handle(down: Bool, repeatKey: Bool, eligible: Bool, pending: Bool, plain: Bool) -> Decision {
+        if !down {
+            let consumed=held
+            held=false
+            return consumed ? .consume : .pass
+        }
+        if held {return .consume}
+        if pending {held=true;return .consume}
+        guard plain, !repeatKey, eligible else {return .pass}
+        held=true
+        return .adopt
+    }
+}
