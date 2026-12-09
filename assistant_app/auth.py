@@ -26,11 +26,12 @@ class DwsAuth:
         self.process=None
         self.thread=None
         self.closed=False
+        self.cancel_requested=False
         self.on_success=on_success or (lambda:None)
 
     def status(self):
         with self.lock:
-            return dict(self.value,account=dict(self.value['account']))
+            return dict(self.value,account=dict(self.value['account']),busy=bool(self.thread and self.thread.is_alive()))
 
     def start(self, action, profile):
         if action not in ('login','check'):
@@ -38,6 +39,7 @@ class DwsAuth:
         with self.lock:
             if self.closed or self.value['status']=='pending' or (self.thread and self.thread.is_alive()):
                 raise ValueError('正在处理登录，请等待当前授权结束后再试')
+            self.cancel_requested=False
             self.value=dict(status='pending',message='请在浏览器打开的钉钉官方页面完成授权（最长三分钟）。' if action=='login' else '正在检查已有登录状态…',account={})
             self.thread=threading.Thread(target=self._run,args=(action,profile),daemon=True,name='dws-auth')
             self.thread.start()
@@ -47,7 +49,7 @@ class DwsAuth:
         try:
             if action=='login':
                 with self.lock:
-                    if self.closed:return
+                    if self.closed or self.cancel_requested:return
                     self.process=subprocess.Popen(prefix(profile)+['auth','login'],stdin=subprocess.DEVNULL,
                                                   stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                     process=self.process
@@ -59,11 +61,12 @@ class DwsAuth:
                 if process.returncode:
                     result=auth_error(stdout+'\n'+stderr)
                     self._finish(result);return
+            if self.closed or self.cancel_requested:return
             account=identity(profile)
             if not account.get('corp_id') or not account.get('user_id'):
                 raise ValueError('身份尚未核验')
-            self._finish(dict(status='authenticated',message='账号已核验。消息监听是否可用，请查看下方连接状态；权限不足需单独授权。',account=account))
-            if not self.closed:self.on_success()
+            accepted=self._finish(dict(status='authenticated',message='账号已核验。消息监听是否可用，请查看下方连接状态；权限不足需单独授权。',account=account))
+            if accepted and not self.closed:self.on_success()
         except subprocess.TimeoutExpired:
             self._finish(auth_error('timeout'))
         except FileNotFoundError:
@@ -75,7 +78,21 @@ class DwsAuth:
 
     def _finish(self, value):
         with self.lock:
-            if not self.closed:self.value=value
+            if not self.closed and not self.cancel_requested:
+                self.value=value
+                return True
+            return False
+
+    def cancel(self):
+        with self.lock:
+            if self.value['status']=='pending':
+                self.cancel_requested=True
+                self.value=dict(status='cancelled',message='本次登录已取消，已有凭据未删除。请关闭旧授权页，再点击重新登录。',account={})
+                if self.process is not None and self.process.poll() is None:
+                    try:self.process.kill()
+                    except ProcessLookupError:pass
+        if self.thread and self.thread.is_alive():self.thread.join(2)
+        return self.status()
 
     def close(self):
         with self.lock:

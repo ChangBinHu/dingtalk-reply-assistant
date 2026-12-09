@@ -99,7 +99,7 @@ def make_server(service, port=8765):
                     if any(previous[key] != result[key] for key in ('profile', 'listen_at', 'private_mode', 'contacts')):
                         service.restart_listeners()
                 elif path == '/api/auth':
-                    result = service.auth.start(data.get('action'), service.config.get()['profile'])
+                    result = service.auth.cancel() if data.get('action') == 'cancel' else service.auth.start(data.get('action'), service.config.get()['profile'])
                 elif path == '/api/directories/select':
                     result = choose_directory(data.get('initial', ''))
                 elif path == '/api/memory':

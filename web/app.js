@@ -163,11 +163,12 @@ async function renderSetup() {
 }
 function renderAuth(auth) {
   $('dws-auth-status').textContent=auth.message+(auth.account.user_name?' 当前账号：'+auth.account.user_name+' · '+(auth.account.corp_name||''): '');
-  $('dws-login').disabled=auth.status==='pending';$('dws-check').disabled=auth.status==='pending';
+  $('dws-login').disabled=auth.busy||auth.status==='pending';$('dws-check').disabled=auth.busy||auth.status==='pending';
+  $('dws-cancel').hidden=auth.status!=='pending';
   $('dws-login').textContent=auth.status==='pending'?'等待授权…':auth.status==='authenticated'?'重新登录钉钉':auth.status==='unchecked'?'登录钉钉':'重新登录 / 重试';
   $('dws-listener-status').textContent=state.status.connection_error?'监听尚未就绪：'+state.status.connection_error:'账号授权和监听状态独立；请在项目与监听中保存范围，并查看连接状态。';
   clearTimeout(renderAuth.timer);
-  if(auth.status==='pending')renderAuth.timer=setTimeout(()=>renderSetup().catch(e=>toast(e.message)),1500);
+  if(auth.busy||auth.status==='pending')renderAuth.timer=setTimeout(()=>renderSetup().catch(e=>toast(e.message)),1500);
 }
 async function startDwsAuth(actionName) {
   try {renderAuth(await api('/api/auth',{action:actionName}));}
@@ -175,6 +176,7 @@ async function startDwsAuth(actionName) {
 }
 $('dws-login').onclick=()=>startDwsAuth('login');
 $('dws-check').onclick=()=>startDwsAuth('check');
+$('dws-cancel').onclick=()=>startDwsAuth('cancel');
 $('setup-refresh').onclick=action(renderSetup);
 $('setup-settings').onclick=()=>setView('settings');
 refresh().then(async()=>{await renderSetup();if(location.hash!=='#setup')await openLinkedTask();else setView('settings');}).catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);

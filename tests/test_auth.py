@@ -61,6 +61,24 @@ else:
                 self.assertEqual(auth.status()['account']['user_id'],'test-user')
             auth.close()
 
+    def test_cancel_rejects_late_success_and_allows_retry(self):
+        import threading
+        entered=threading.Event();release=threading.Event();callback=Mock()
+        def delayed_identity(profile):
+            entered.set();release.wait(4)
+            return {'corp_id':'corp','user_id':'user'}
+        auth=DwsAuth(callback)
+        with patch('assistant_app.auth.identity',side_effect=delayed_identity):
+            auth.start('check','');self.assertTrue(entered.wait(1))
+            self.assertEqual(auth.cancel()['status'],'cancelled')
+            release.set();auth.thread.join(2)
+            self.assertEqual(auth.status()['status'],'cancelled')
+            callback.assert_not_called()
+        with patch('assistant_app.auth.identity',return_value={'corp_id':'corp','user_id':'user'}):
+            auth.start('check','');auth.thread.join(2)
+            self.assertEqual(auth.status()['status'],'authenticated')
+            callback.assert_called_once()
+
     def test_failure_messages_never_echo_credentials(self):
         for raw,expected in [('permission denied token=SECRET','permission'),('access_denied SECRET','cancelled'),('connection refused SECRET','network'),('unknown SECRET','failed')]:
             result=auth_error(raw)
