@@ -7,7 +7,7 @@
     <div class="nav-label">工作空间</div>
     <nav><button id="nav-inbox" class="nav active"><span>◫</span>回复审核 <b id="nav-count">0</b></button><button id="nav-settings" class="nav"><span>⚙</span>项目与监听</button></nav>
     <div class="sidebar-note"><span class="tiny-dot"></span> 由你决定何时发送<p>自动分析代码，草稿留给你审核。每一条回复都需要你的确认。</p></div>
-    <div class="account"><div class="avatar">我</div><div id="account-name">本地工作空间<small>仅在本机访问</small></div></div>
+    <div class="account"><div class="avatar">我</div><div id="account-name">个人工作空间</div></div>
   </aside>
   <main>
     <header><div><div class="eyebrow">PERSONAL SUPPORT DESK</div><h1 id="page-title">回复审核</h1><p id="page-subtitle">让代码提供依据，让你掌握最后一句话。</p></div><button id="sample-open" class="secondary">＋ 试运行一个问题</button></header>
@@ -23,6 +23,12 @@
     <section id="settings-view" hidden>
       <div class="settings-head"><p>配置本地项目与消息来源；提醒设置即时生效，消息来源变更时重新连接。</p><button id="save-settings" class="primary">保存配置</button></div>
       <section class="settings-card"><div class="panel-head"><h2>消息监听</h2><button id="reconnect" class="secondary small">重新连接</button></div><label class="check"><input type="checkbox" id="listen-at"> 监听所有群里 @我和 @所有人的消息</label><label class="check"><input type="checkbox" id="notifications"> 开启桌面任务提醒（发现消息、处理中、候选回复）</label><label class="check"><input type="checkbox" id="assistant-avatar"> 显示小助手形象</label><label>私聊监听范围<select id="private-mode"><option value="all">任何人（无需配置联系人）</option><option value="contacts">仅指定联系人</option><option value="off">关闭私聊监听</option></select></label><div class="notice">任何人模式使用全量私聊订阅；所有回复仍需你逐条确认后发送。需要 dws v1.0.71 或以上版本。</div><div id="listeners" class="listeners"></div><div class="two-fields"><label>组织 profile / corpId（可选）<input id="profile" placeholder="留空使用当前钉钉组织"></label><label>Codex 模型（可选）<input id="model" placeholder="留空使用 Codex 默认模型"></label></div><p class="muted">问题与检索到的代码片段会交给你的 Codex 模型服务分析。电脑需保持运行和联网。</p></section>
+      <section class="settings-card"><div class="panel-head"><h2>回复风格记忆</h2><button id="memory-refresh" class="secondary small">刷新样本</button></div>
+        <label class="check"><input id="memory-enabled" type="checkbox"> 学习相关会话中我已发送的回复，并用于新草稿</label>
+        <p class="muted">只检查助手正在处理的私聊和群聊。明确引用原消息的回复自动学习；关系不明确的样本确认后才学习。原样 AI 草稿不学习。样本保存在本机，生成回复时少量样本会交给当前 Codex 模型参考。</p>
+        <label>我的表达偏好（与上方配置一起保存）<textarea id="style-preferences" rows="3" maxlength="3000" placeholder="例如：简短直接，先给结论，不用过度客气，不替我承诺完成时间。"></textarea></label>
+        <p id="memory-status" class="muted"></p><div class="actions"><button id="memory-sync" class="secondary">检查最新回复</button><button id="memory-clear" class="danger">清空全部记忆</button></div><div id="memory-samples"></div>
+      </section>
       <section class="settings-card"><div class="panel-head"><div><h2>本地项目</h2><p>根据名称、业务描述及关键词自动匹配；不明确时交给你选择。</p></div><button id="add-project" class="secondary small">＋ 添加项目</button></div><div id="projects"></div></section>
       <section class="settings-card" id="contacts-card"><div class="panel-head"><div><h2>私聊联系人</h2><p>填写经过钉钉查询确认的 userId，可随时添加或移除。</p></div><button id="add-contact" class="secondary small">＋ 添加联系人</button></div><div id="contacts"></div><p id="no-contacts" class="muted">尚未配置联系人，私聊监听未启用。</p></section>
     </section>

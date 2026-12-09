@@ -87,6 +87,8 @@ final class DesktopAssistant: NSObject {
     private var collapsed=UserDefaults.standard.bool(forKey:"activityCollapsed")
     private let session=URLSession(configuration:.ephemeral)
     var visible: Bool {panel.isVisible}
+    var onNavigate: ((ReplyNavigation)->Void)?
+    private var pendingGroup: String?
 
     func start() {
         panel.title="钉答 · 任务提醒"
@@ -127,7 +129,7 @@ final class DesktopAssistant: NSObject {
             _=viewedTracker.observe(keys:[],context:"",now:now);return false
         }
         let matching=next.items.filter {item in
-            hiddenVersions[item.id] != item.version &&
+            hiddenVersions[item.id] != item.version && item.id != pendingGroup &&
             reminderMessageVisible(kind:item.kind,sender:item.sender,text:item.text,title:chat.title,
                 isGroup:chat.fingerprint.contains("归属于"),visible:chat.viewedMessages)
         }
@@ -239,6 +241,12 @@ final class DesktopAssistant: NSObject {
         button.target=self;button.action=action;button.setAccessibilityLabel(label)
         return button
     }
+    func suggestionPresented(_ id: String, version: Int) {
+        guard pendingGroup == id else {return}
+        pendingGroup=nil;hiddenVersions[id]=version
+        UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
+        if let feed=feed {render(feed)}
+    }
     @objc private func hideReminder(_ sender: NSButton) {
         guard let id=sender.identifier?.rawValue,let feed=feed,
               let item=feed.items.first(where:{$0.id == id}) else {return}
@@ -264,7 +272,7 @@ final class DesktopAssistant: NSObject {
     }
     @objc private func openTask(_ sender: NSButton) {
         guard let id=sender.identifier?.rawValue,UUID(uuidString:id) != nil else {return}
-        guard !navigating else {return};navigating=true
+        guard !navigating,let opened=feed?.items.first(where:{$0.id == id}) else {return};navigating=true
         var request=URLRequest(url:URL(string:"http://127.0.0.1:8765/api/tasks/"+id+"/conversation")!)
         request.timeoutInterval=20
         session.dataTask(with:request) {[weak self] data,response,_ in
@@ -276,7 +284,21 @@ final class DesktopAssistant: NSObject {
                    let parts=URLComponents(url:url,resolvingAgainstBaseURL:false),
                    parts.scheme == "dingtalk",parts.host == "dingtalkclient",parts.path == "/page/conversation",
                    parts.queryItems?.count == 1,parts.queryItems?.first?.name == "openConversationId",
-                   NSWorkspace.shared.open(url) {return}
+                   NSWorkspace.shared.open(url) {
+                    // Dismiss only the version that was clicked, never a newer result.
+                    self.pendingGroup=nil
+                    if opened.kind == "group" {self.pendingGroup=id}
+                    else {
+                        self.hiddenVersions[id]=opened.version
+                        UserDefaults.standard.set(self.hiddenVersions,forKey:"hiddenActivityVersions")
+                    }
+                    self.onNavigate?(ReplyNavigation(id:id,version:opened.version,kind:opened.kind,
+                        target:opened.target,profile:opened.profile,title:value?["title"] as? String ?? ""))
+                    self.collapsed=true
+                    UserDefaults.standard.set(true,forKey:"activityCollapsed")
+                    if let feed=self.feed {self.render(feed)}
+                    return
+                }
                 let alert=NSAlert();alert.messageText="暂时无法打开钉钉对话"
                 alert.informativeText=value?["error"] as? String ?? "请确认钉钉已登录后重试，也可以查看审核详情。"
                 alert.addButton(withTitle:"知道了");alert.addButton(withTitle:"审核详情")

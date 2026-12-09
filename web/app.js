@@ -17,11 +17,11 @@ function setView(next) {
   $('nav-inbox').classList.toggle('active',next==='inbox'); $('nav-settings').classList.toggle('active',next==='settings');
   $('page-title').textContent = next==='inbox' ? '回复审核' : '项目与监听';
   $('page-subtitle').textContent = next==='inbox' ? '让代码提供依据，让你掌握最后一句话。' : '把消息与本地项目连接起来。';
-  if(next==='settings') renderSettings();
+  if(next==='settings') {renderSettings();renderMemory().catch(e=>toast(e.message));}
 }
 function renderStatus() {
   const status = state.status, identity = status.identity;
-  $('account-name').replaceChildren(document.createTextNode(identity.user_name || '本地工作空间'),el('small','',identity.corp_name || '仅在本机访问'));
+  $('account-name').textContent = identity.user_name || '个人工作空间';
   const errors = status.listeners.filter(x=>x.error).map(x=>x.error);
   const connecting = status.listeners.some(x=>x.state!=='listening');
   const at=status.listeners.find(x=>x.name==='全部群 @我');
@@ -113,7 +113,7 @@ function projectCard(project) {
 }
 function contactRow(contact) {const row=el('div','contact-row');for(const [key,title] of [['name','联系人名称'],['user_id','钉钉 userId']]){const [wrap,input]=field(title,contact[key]);input.dataset.key=key;row.append(wrap);}const remove=el('button','danger','移除');remove.onclick=()=>{row.remove();$('no-contacts').hidden=!!$('contacts').children.length;};row.append(remove);return row;}
 function renderSettings() {
-  const c=state.config;$('private-mode').value=c.private_mode;$('contacts-card').hidden=c.private_mode!=='contacts';$('listen-at').checked=c.listen_at;$('notifications').checked=c.notifications;$('assistant-avatar').checked=c.assistant_avatar;$('profile').value=c.profile;$('model').value=c.model;
+  const c=state.config;$('memory-enabled').checked=c.memory_enabled;$('style-preferences').value=c.style_preferences||'';$('private-mode').value=c.private_mode;$('contacts-card').hidden=c.private_mode!=='contacts';$('listen-at').checked=c.listen_at;$('notifications').checked=c.notifications;$('assistant-avatar').checked=c.assistant_avatar;$('profile').value=c.profile;$('model').value=c.model;
   $('projects').replaceChildren(...c.projects.map(projectCard));$('contacts').replaceChildren(...c.contacts.map(contactRow));$('no-contacts').hidden=!!c.contacts.length;renderStatus();
 }
 async function refresh() {
@@ -136,7 +136,7 @@ $('add-contact').onclick=()=>{$('contacts').append(contactRow({}));$('no-contact
 $('save-settings').onclick=action(async()=>{
   const projects=[...$('projects').children].map(card=>{const p={id:card.dataset.id};for(const input of card.querySelectorAll('[data-key]'))p[input.dataset.key]=input.dataset.key==='keywords'?input.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean):input.value.trim();return p;});
   const contacts=[...$('contacts').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(input=>[input.dataset.key,input.value.trim()])));
-  state.config=await api('/api/config',{projects,contacts,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked,assistant_avatar:$('assistant-avatar').checked});toast('配置已保存，提醒设置立即生效');
+  state.config=await api('/api/config',{projects,contacts,memory_enabled:$('memory-enabled').checked,style_preferences:$('style-preferences').value,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked,assistant_avatar:$('assistant-avatar').checked});toast('配置已保存，提醒设置立即生效');
 });
 $('reconnect').onclick=action(async()=>{await api('/api/reconnect',{});toast('正在重新连接钉钉');});
 async function openLinkedTask() {
@@ -147,3 +147,24 @@ async function openLinkedTask() {
 }
 window.addEventListener('hashchange',()=>openLinkedTask().catch(e=>toast(e.message)));
 refresh().then(openLinkedTask).catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);
+
+async function renderMemory() {
+  const data=await api('/api/memory');
+  const learned=data.samples.filter(s=>s.status==='learned').length;
+  $('memory-status').textContent=data.status+' 已学习 '+learned+' 条，待确认 '+(data.samples.length-learned)+' 条（最多展示最近 200 条）。';
+  $('memory-samples').replaceChildren(...data.samples.map(sample=>{
+    const card=el('div','original');
+    card.append(el('h3','',(sample.kind==='group'?'群聊':'私聊')+' · '+sample.sender+' · '+(sample.status==='learned'?'已学习':'待确认回复关系')),
+      el('p','','原消息：'+sample.question),el('p','','我的回复：'+sample.reply));
+    const row=el('div','actions');
+    if(sample.status==='pending') {
+      const confirm=el('button','secondary','确实是在回复此消息，加入学习');
+      confirm.onclick=action(async()=>{await api('/api/memory',{action:'confirm',id:sample.id});await renderMemory();});row.append(confirm);
+    }
+    const remove=el('button','danger','删除样本');remove.onclick=action(async()=>{await api('/api/memory',{action:'remove',id:sample.id});await renderMemory();});row.append(remove);card.append(row);return card;
+  }));
+  if(!data.samples.length)$('memory-samples').append(el('p','muted','尚无样本。开启后会从新发送的相关回复开始学习，未发送草稿不会纳入。'));
+}
+$('memory-refresh').onclick=action(renderMemory);
+$('memory-sync').onclick=action(async()=>{await api('/api/memory',{action:'sync'});toast('已开始检查，稍后刷新样本');});
+$('memory-clear').onclick=action(async()=>{if(!confirm('清空所有回复样本？将从现在重新积累，不恢复旧样本。'))return;await api('/api/memory',{action:'clear'});await renderMemory();});

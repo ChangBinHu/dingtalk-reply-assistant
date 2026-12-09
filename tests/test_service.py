@@ -29,6 +29,21 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(result[1]["evidence"], [])
         self.assertEqual(result[2]["basis"], "未选择项目，未检索代码")
 
+    def test_notification_uses_message_analysis_without_project_or_code(self):
+        from unittest.mock import patch
+        class NotificationModel(FakeModel):
+            def complete(self, prompt, schema):
+                if 'project_id' in schema['properties']:
+                    return dict(project_id='', confidence=0, keywords=[], intent='notification')
+                return dict(summary='模型下架通知', analysis='本周五前检查并切换客户端模型配置。',
+                            uncertainties=[], reply='收到模型变更通知，谢谢同步。', evidence=[])
+        task = dict(project_id='', text='@所有人 模型变更：旧模型本周五下架，请及时切换客户端配置')
+        with patch('assistant_app.analysis.collect_evidence') as retrieve:
+            result = Analyzer(NotificationModel({})).analyze(task, dict(projects=[]), [])
+        self.assertEqual(result[1]['summary'], '模型下架通知')
+        self.assertNotIn('什么问题', result[1]['reply'])
+        retrieve.assert_not_called()
+
     def test_citations_outside_evidence_are_removed(self):
         with tempfile.TemporaryDirectory() as temp:
             Path(temp, 'chat.go').write_text('package chat\n// story visible\n')
@@ -41,6 +56,16 @@ class AnalyzerTests(unittest.TestCase):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_own_outgoing_messages_never_create_reply_tasks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            service=Service(Path(temp))
+            for kind,target in [('private','self'),('group','cid')]:
+                message=dict(key=kind,kind=kind,target=target,sender='本人',sender_id='self',text='我的回复',source='live')
+                service.receive(message,'corp','self')
+            self.assertEqual(service.store.list(),[])
+            service.receive(dict(key='incoming',kind='private',target='other',sender='同事',sender_id='other',text='问题',source='live'),'corp','self')
+            self.assertEqual(len(service.store.list()),1)
+
     def test_startup_identity_failure_automatically_retries(self):
         import time
         from unittest.mock import patch
@@ -52,7 +77,7 @@ class ServiceTests(unittest.TestCase):
             def stop(self): pass
         with tempfile.TemporaryDirectory() as temp:
             service=Service(Path(temp))
-            with patch('assistant_app.service.identity', side_effect=[RuntimeError('temporary offline'), {'corp_id':'test'}]) as check, patch('assistant_app.service.Listener', FakeListener):
+            with patch('assistant_app.service.identity', side_effect=[RuntimeError('temporary offline'), {'corp_id':'test','user_id':'me'}]) as check, patch('assistant_app.service.own_open_id', return_value='self'), patch('assistant_app.service.Listener', FakeListener):
                 service.start()
                 try:
                     deadline=time.monotonic()+4
@@ -75,7 +100,7 @@ class ServiceTests(unittest.TestCase):
             failed.thread.join(3)
             service.listeners = [failed]
             service.listen_enabled = True
-            with patch('assistant_app.service.identity', return_value={'corp_id': 'test'}) as check, patch('assistant_app.service.consume_specs', return_value=[]):
+            with patch('assistant_app.service.identity', return_value={'corp_id': 'test', 'user_id': 'me'}) as check, patch('assistant_app.service.own_open_id', return_value='self'), patch('assistant_app.service.consume_specs', return_value=[]):
                 service.restart_listeners()
                 service.manager.join(3)
                 self.assertEqual(check.call_count, 1)

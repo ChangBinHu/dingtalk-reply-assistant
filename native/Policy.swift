@@ -112,3 +112,31 @@ func reminderMessageVisible(kind: String, sender: String, text: String, title: S
     let body=normalize(text)
     return body.count>=12 && visible.contains {normalize($0)==body}
 }
+
+struct ReplyNavigation {
+    let id: String
+    let version: Int
+    let kind: String
+    let target: String
+    let profile: String
+    let title: String
+}
+func normalizedGroupMessage(_ text: String) -> String {
+    text.replacingOccurrences(of:"@所有人",with:"")
+        .replacingOccurrences(of:"[未知]",with:"")
+        .replacingOccurrences(of:"\u{FFFC}",with:"")
+        .replacingOccurrences(of:"\u{200B}",with:"")
+        .replacingOccurrences(of:"**",with:"")
+        .replacingOccurrences(of:"(?m)^\\s*(?:[-]\\s+|[•●]\\s*)",with:"",options:.regularExpression)
+        .filter {!$0.isWhitespace}
+}
+func groupCandidates(_ tasks: [ReplyTask], navigation: ReplyNavigation?, title: String,
+                     isGroup: Bool, visible: [String]) -> [ReplyTask] {
+    guard let link=navigation,link.kind == "group",isGroup,title == link.title else {return []}
+    return tasks.filter {
+        let original=normalizedGroupMessage($0.text)
+        return $0.id == link.id && $0.version == link.version && $0.kind == "group" &&
+            $0.source == "live" && $0.status == "review" && $0.target == link.target && $0.profile == link.profile &&
+            original.count>=12 && visible.contains {normalizedGroupMessage($0)==original}
+    }
+}

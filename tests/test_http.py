@@ -45,6 +45,22 @@ class HttpTests(unittest.TestCase):
         code, _ = self.request('POST', '/api/sample', {'text': '测试'}, headers)
         self.assertEqual(code, 403)
 
+    def test_memory_management_requires_token_and_never_sends(self):
+        task=self.service.store.ingest(dict(key='question',kind='private',target='user',sender='同事',text='问题',source='live',profile='corp:user'))
+        self.service.memory.add(task,dict(messageId='reply',conversationId='cid',text='我看下'),'pending')
+        code,data=self.request('GET','/api/memory')
+        self.assertEqual(code,200)
+        sample=data['samples'][0]
+        code,_=self.request('POST','/api/memory',dict(action='confirm',id=sample['id']))
+        self.assertEqual(code,403)
+        code,data=self.request('POST','/api/memory',dict(action='confirm',id=sample['id']),self.headers())
+        self.assertEqual(code,200)
+        self.assertEqual(data['samples'][0]['status'],'learned')
+        code,data=self.request('POST','/api/memory',dict(action='remove',id=sample['id']),self.headers())
+        self.assertEqual(code,200)
+        self.assertEqual(data['samples'],[])
+        self.assertEqual(self.sent,[])
+
     def test_dns_rebinding_host_is_rejected(self):
         code, _ = self.request('GET', '/api/state', headers={'Host': 'evil.example'})
         self.assertEqual(code, 403)

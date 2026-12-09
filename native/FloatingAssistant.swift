@@ -131,10 +131,18 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     var adoptionPending = false
     var adopted = Set<String>()
     var status = "等待钉钉聊天窗口"
+    var navigation: ReplyNavigation?
+    var navigationFingerprint: String?
     let desktopAssistant = DesktopAssistant()
     let session = URLSession(configuration:.ephemeral)
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        desktopAssistant.onNavigate = {[weak self] link in
+            guard let self=self else {return}
+            self.clear("正在定位对应会话草稿")
+            self.navigation=link;self.navigationFingerprint=nil
+            self.suppressedChat=nil;self.lastFetch=Date.distantPast
+        }
         desktopAssistant.start()
         statusItem = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         statusItem.button?.title = "钉答"
@@ -293,7 +301,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     @objc func openReview() {NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765")!)}
     @objc func quit() {NSApp.terminate(nil)}
     @objc func showStatus() {
-        let alert=NSAlert();alert.messageText="钉钉悬浮助手";alert.informativeText=status+"\n灰色建议仅在匹配的私聊窗口显示。采纳只填字，不发送。";alert.runModal()
+        let alert=NSAlert();alert.messageText="钉钉悬浮助手";alert.informativeText=status+"\n灰色建议在匹配的私聊或从提醒进入的群聊显示。采纳只填字，不发送。";alert.runModal()
     }
     func clear(_ reason: String) {
         epoch += 1
@@ -310,12 +318,16 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         guard AXIsProcessTrusted() else {clear("需要辅助功能权限：点击菜单中的授权辅助功能");return}
         guard foregroundAllowed() else {clear("切到钉钉聊天窗口后显示建议");return}
         guard let chat=currentChat() else {clear("未识别到支持的聊天标题和输入框");return}
+        if let fingerprint=navigationFingerprint,fingerprint != chat.fingerprint {
+            navigation=nil;navigationFingerprint=nil
+        }
+        if navigation?.title == chat.title {navigationFingerprint=chat.fingerprint}
         if lastChat != chat.fingerprint {suppressedChat=nil;lastChat=chat.fingerprint}
         guard suppressedChat != chat.fingerprint else {clear("当前会话已开始编辑或收起建议，切换会话后恢复");return}
         guard chat.input.isEmpty else {clear("输入框已有文字，保留原内容，不覆盖");return}
         if preview {
             task=nil;snapshot=chat;adopt.isEnabled=false
-            suggestion.stringValue="这里会灰色展示整理好的回复建议。正式建议生成后，核对当前私聊与原消息，再点击采纳；最后由你在钉钉手动发送。"
+            suggestion.stringValue="这里会灰色展示整理好的回复建议。正式建议生成后，核对当前会话与原消息，再点击采纳；最后由你在钉钉手动发送。"
             adopt.title="预览模式不能采纳"
             guard position(chat) else {clear("输入框可见空间不足，灰色建议已隐藏");return};panel.orderFrontRegardless();actionPanel.orderFrontRegardless();status="样式预览，不读取或填入草稿";report();return
         }
@@ -332,8 +344,8 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                   self.foregroundAllowed() else {
                 self.busy=false;self.clear("无法获取草稿或当前会话已变化");return
             }
-            let matches=candidates(tasks,title:chat.title,visible:chat.messages).filter { !self.adopted.contains($0.id+":"+String($0.version)) }
-            guard let selected=matches.first else {self.busy=false;self.clear("当前会话没有可核对的私聊草稿（需标题及可见原消息同时匹配）");return}
+            let matches=self.matchingTasks(tasks,chat:chat).filter { !self.adopted.contains($0.id+":"+String($0.version)) }
+            guard let selected=matches.first else {self.busy=false;self.clear("当前会话没有可核对的草稿（群聊需从对应提醒进入，且原消息可见）");return}
             self.request("/api/tasks/"+selected.id) { data in
                 self.busy=false
                 guard self.epoch == requestedEpoch else {return}
@@ -341,7 +353,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                       full.status == "review",full.version == selected.version,
                       let draft=full.draft,!draft.isEmpty,
                       let now=currentChat(),now.same(as:chat),now.input.isEmpty,
-                      self.foregroundAllowed() else {self.clear("草稿或当前会话已变化，重新匹配中");return}
+                      self.foregroundAllowed(), self.matchingTasks([full],chat:now).count == 1 else {self.clear("草稿或当前会话已变化，重新匹配中");return}
                 if self.task?.id != full.id || self.task?.version != full.version || self.task?.draft != full.draft {
                     self.expanded=false;self.expansionPreference=nil;self.suggestionScroll.contentView.scroll(to:.zero)
                 }
@@ -349,9 +361,26 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                 self.suggestion.stringValue=draft;self.adopt.title=(self.enterAvailable ? "↵ " : "")+"采纳到\(now.title)的输入框"
                 self.adopt.toolTip="完整建议（采纳仅填入，不发送）：\n"+draft
                 self.adopt.isEnabled = !self.adoptionPending;guard self.position(now) else {self.clear("输入框可见空间不足，灰色建议已隐藏");return};self.panel.orderFrontRegardless();self.actionPanel.orderFrontRegardless()
-                self.status="已匹配私聊草稿与空输入框；点击对应收件人的采纳按钮仅填入文字";self.report()
+                self.desktopAssistant.suggestionPresented(full.id,version:full.version)
+                self.status="已匹配会话草稿与空输入框；采纳仅填入文字";self.report()
             }
         }
+    }
+    func matchingTasks(_ tasks: [ReplyTask], chat: ChatSnapshot) -> [ReplyTask] {
+        if chat.fingerprint.contains("归属于") {
+            if let link=navigation {
+                let bound=tasks.first {$0.id == link.id}
+                let original=normalizedGroupMessage(bound?.text ?? "")
+                validation["groupMatch"]=["navigation":true,"title":link.title == chat.title,
+                    "task":bound != nil,"version":bound?.version == link.version,
+                    "profile":bound?.profile == link.profile,"target":bound?.target == link.target,
+                    "originalLength":original.count,
+                    "messageLengths":chat.messages.map {normalizedGroupMessage($0).count},
+                    "originalMatch":chat.messages.contains {normalizedGroupMessage($0)==original}]
+            } else {validation["groupMatch"]=["navigation":false]}
+            return groupCandidates(tasks,navigation:navigation,title:chat.title,isGroup:true,visible:chat.messages)
+        }
+        return candidates(tasks,title:chat.title,visible:chat.messages)
     }
     @discardableResult func position(_ chat: ChatSnapshot) -> Bool {
         let primaryHeight=NSScreen.screens.first?.frame.height ?? 0
@@ -407,7 +436,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                            empty:now.input.isEmpty,confirmed:true,
                            frontmost:self.foregroundAllowed(),
                            versionMatches:fresh.id == expected.id && fresh.target == expected.target && fresh.profile == expected.profile && fresh.version == expected.version && fresh.status == "review" && fresh.draft == expected.draft),
-                  candidates([fresh],title:now.title,visible:now.messages).count == 1 else {
+                  self.matchingTasks([fresh],chat:now).count == 1 else {
                 self.clear("采纳已取消：会话、输入内容或草稿发生变化");return
             }
             // Direct AX assignment only. No clipboard, keystrokes, Enter, or send endpoint.

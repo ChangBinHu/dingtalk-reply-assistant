@@ -48,3 +48,12 @@ class NavigationTests(unittest.TestCase):
         with patch.object(dingtalk,'identity',return_value={'corp_id':'corp','user_id':'user'}),patch.object(dingtalk.subprocess,'run',return_value=self.result()) as run:
             dingtalk.conversation_link(dict(self.task(),profile=''))
         self.assertEqual(run.call_args.args[0][:3],['dws','--profile','corp:user'])
+
+    def test_cross_org_permission_error_is_actionable_without_granting_access(self):
+        response = subprocess.CompletedProcess([], 1, '', json.dumps({
+            'error': {'server_error_code': 'CrossOrgPermissionDenied'}}))
+        with patch.object(dingtalk.subprocess, 'run', return_value=response) as run:
+            with self.assertRaisesRegex(ValueError, '跨组织读取权限'):
+                dingtalk.conversation_link(self.task())
+        self.assertEqual(run.call_count, 1)
+        self.assertNotIn('data-auth', run.call_args.args[0])

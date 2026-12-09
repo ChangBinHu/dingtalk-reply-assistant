@@ -8,6 +8,7 @@ from pathlib import Path
 
 DEFAULT = {
     'profile': '', 'listen_at': True, 'private_mode': 'contacts', 'contacts': [],
+    'memory_enabled': False, 'style_preferences': '',
     'notifications': True, 'assistant_avatar': True, 'model': '',
     'projects': [{'id': 'crushie', 'name': 'Crushie',
                   'path': '/Users/zyb/projects/crushie',
@@ -31,7 +32,9 @@ def validate_config(value):
             raise ValueError(f'{field} 格式不正确')
     if ',' in cfg['profile']:
         raise ValueError('每个实例只能选择一个组织')
-    for field in ('listen_at', 'notifications', 'assistant_avatar'):
+    if not isinstance(cfg['style_preferences'], str) or len(cfg['style_preferences']) > 3000:
+        raise ValueError('风格偏好不能超过 3000 字符')
+    for field in ('listen_at', 'notifications', 'assistant_avatar', 'memory_enabled'):
         if type(cfg[field]) is not bool:
             raise ValueError(f'{field} 必须为布尔值')
     if not isinstance(cfg['projects'], list) or not 1 <= len(cfg['projects']) <= 30:

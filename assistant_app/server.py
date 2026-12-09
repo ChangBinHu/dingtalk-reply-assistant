@@ -49,6 +49,8 @@ def make_server(service, port=8765):
             try:
                 if path == '/api/state':
                     self.respond(200, dict(token=service.token, config=service.config.get(), status=service.status()))
+                elif path == '/api/memory':
+                    self.respond(200, service.memory_view())
                 elif path == '/api/activity':
                     self.respond(200, service.activity())
                 elif path.startswith('/api/tasks/') and path.endswith('/conversation') and len(path.split('/')) == 5:
@@ -86,8 +88,24 @@ def make_server(service, port=8765):
                 if path == '/api/config':
                     previous = service.config.get()
                     result = service.config.save(data)
+                    if result['memory_enabled'] and not previous.get('memory_enabled'):
+                        service.memory.resume()
                     if any(previous[key] != result[key] for key in ('profile', 'listen_at', 'private_mode', 'contacts')):
                         service.restart_listeners()
+                elif path == '/api/memory':
+                    action = data.get('action')
+                    if action == 'clear':
+                        service.memory.clear()
+                    elif action == 'remove':
+                        service.memory.remove(data.get('id', ''))
+                    elif action == 'confirm':
+                        service.memory.confirm(data.get('id', ''))
+                    elif action == 'sync':
+                        import threading
+                        threading.Thread(target=service.sync_memory, daemon=True).start()
+                    else:
+                        raise ValueError('未知记忆操作')
+                    result = service.memory_view()
                 elif path == '/api/reconnect':
                     service.restart_listeners()
                     result = {'ok': True}

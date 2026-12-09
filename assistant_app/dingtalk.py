@@ -55,7 +55,7 @@ def parse_event(raw):
     if not isinstance(sender, str):
         sender = '未知联系人'
     return dict(key=f'{target}:{message_id}', kind='group' if kind in (AT, GROUP_ALL) else 'private',
-                target=target, sender=sender, text=content[:16000], source='live')
+                target=target, sender=sender, sender_id=body.get('senderOpenDingTalkId', ''), text=content[:16000], source='live')
 
 
 def prefix(profile):
@@ -96,6 +96,16 @@ def conversation_link(task):
         result = subprocess.run(prefix(profile)+['chat', 'conversation-info', flag,
                                 task['target'], '--format', 'json'],
                                 capture_output=True, text=True, timeout=15)
+        # Decode only a known error code; never display raw CLI diagnostics or
+        # execute the permission-grant command suggested by the upstream service.
+        for output in (result.stderr, result.stdout):
+            try:
+                diagnostic = json.loads(output)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            error = diagnostic.get('error') if isinstance(diagnostic, dict) else None
+            if isinstance(error, dict) and error.get('server_error_code') == 'CrossOrgPermissionDenied':
+                raise ValueError('钉钉接口要求跨组织读取权限，当前账号尚未授权。该会话暂不能通过助手跳转；可在钉钉中手动打开，或查看审核详情。这不代表登录失效。')
         data = json.loads(result.stdout) if not result.returncode else {}
         info = data.get('result', {}).get('conversationInfo', {})
         cid = info.get('openConversationId')
@@ -245,3 +255,30 @@ class Listener:
     def status(self):
         return dict(name=self.name, state=self.state, error=self.error,
                     received=self.received, last_event_at=self.last_event_at)
+
+
+def own_open_id(profile, user_id):
+    result = subprocess.run(prefix(profile)+['contact','user','get-self','--format','json'],
+                            capture_output=True,text=True,timeout=20)
+    if result.returncode:
+        raise ValueError('无法核对本人身份，暂停回复学习')
+    data = json.loads(result.stdout)
+    people = data.get('result', [])
+    matches = [p.get('orgEmployeeModel', {}) for p in people if isinstance(p, dict)] if isinstance(people, list) else []
+    matches = [p for p in matches if p.get('userId') == user_id and p.get('openDingTalkId')]
+    if data.get('success') is not True or len(matches) != 1:
+        raise ValueError('本人身份不唯一，暂停回复学习')
+    return matches[0]['openDingTalkId']
+
+
+def recent_reply_messages(task):
+    flag = '--group' if task['kind'] == 'group' else '--open-dingtalk-id'
+    result = subprocess.run(prefix(task['profile'])+['chat','+chat-messages',flag,task['target'],
+                            '--limit','30','--no-reactions','--format','json'],
+                            capture_output=True,text=True,timeout=20)
+    if result.returncode:
+        raise ValueError('部分会话无法读取回复记录（可能缺少跨组织权限），已跳过')
+    data = json.loads(result.stdout)
+    if not isinstance(data.get('messages'), list) or data.get('failedCount') or data.get('failures'):
+        raise ValueError('回复记录读取不完整，已跳过')
+    return data['messages']

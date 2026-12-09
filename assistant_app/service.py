@@ -2,6 +2,12 @@ import secrets
 import subprocess
 import threading
 import uuid
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit, parse_qs
+from .memory import Memory, classify_reply
+from .dingtalk import own_open_id, recent_reply_messages
 
 from .analysis import Analyzer
 from .config import Config
@@ -16,6 +22,11 @@ class Service:
         state_dir.chmod(0o700)
         self.config = Config(state_dir/'config.json')
         self.store = Store(state_dir/'tasks.db')
+        self.memory = Memory(state_dir/'memory.db')
+        self.memory_status = '等待启用'
+        self.memory_lock = threading.Lock()
+        self.memory_worker = None
+        self.memory_offset = 0
         self.token = secrets.token_urlsafe(32)
         self.sender = sender or send_message
         self.analyzer = analyzer or Analyzer()
@@ -38,6 +49,8 @@ class Service:
         self.worker.start()
         if listen:
             self.restart_listeners()
+            self.memory_worker = threading.Thread(target=self.learn_replies, daemon=True, name="reply-memory")
+            self.memory_worker.start()
 
     def restart_listeners(self):
         if not self.listen_enabled or self.stop_event.is_set():
@@ -60,11 +73,15 @@ class Service:
                 try:
                     self.identity = identity(cfg['profile'])
                     profile = self.identity['corp_id']
-                    cfg['profile'] = profile
+                    user_id = self.identity.get('user_id')
+                    if not user_id:
+                        raise ValueError('无法核对本人身份，暂不接收消息')
+                    own = own_open_id(profile+':'+user_id, user_id)
+                    cfg['profile'] = profile+':'+user_id
                     self.connection_error = ''
                     self.retry_delay = 2
                     for name, args in consume_specs(cfg):
-                        listener = Listener(name, args, lambda msg, p=profile: self.receive(msg, p))
+                        listener = Listener(name, args, lambda msg, p=profile, me=own: self.receive(msg, p, me))
                         self.listeners.append(listener)
                         listener.start()
                 except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
@@ -77,7 +94,83 @@ class Service:
         self.manager = threading.Thread(target=restart, daemon=True, name='listener-manager')
         self.manager.start()
 
-    def receive(self, msg, profile):
+    def learn_replies(self):
+        while not self.stop_event.is_set():
+            self.sync_memory()
+            if self.stop_event.wait(60):
+                break
+
+    def sync_memory(self):
+        if not self.memory_lock.acquire(blocking=False):
+            return
+        try:
+            cfg = self.config.get()
+            if not cfg.get('memory_enabled'):
+                self.memory_status = '学习已暂停；生成时不使用记忆'
+                return
+            account = identity(cfg['profile'])
+            profile = account['corp_id']+':'+account['user_id']
+            own = own_open_id(profile, account['user_id'])
+            tasks = [t for t in self.store.list() if t['source']=='live'
+                     and t['profile'] in (account['corp_id'], profile)
+                     and not (t['kind']=='private' and t['target']==own)
+                     and t['created'] > time.time()-48*3600
+                     and t['status'] not in ('dismissed', 'sent')]
+            groups = {}
+            for task in tasks:
+                groups.setdefault((task['kind'], task['target']), []).append(task)
+            batches = list(groups.values())
+            if batches:
+                offset = self.memory_offset % len(batches)
+                batches = (batches[offset:]+batches[:offset])[:3]
+                self.memory_offset += len(batches)
+            failures = 0
+            for batch in batches:
+                if self.stop_event.is_set() or not self.config.get().get('memory_enabled'):
+                    break
+                task = batch[0]
+                try:
+                    resolved = conversation_link(dict(task, profile=profile))
+                    cid = parse_qs(urlsplit(resolved['url']).query)['openConversationId'][0]
+                    messages = recent_reply_messages(dict(task, profile=profile))
+                    for message in messages:
+                        try:
+                            timestamp = datetime.strptime(message.get('createTime',''), '%Y-%m-%d %H:%M:%S').replace(tzinfo=ZoneInfo('Asia/Shanghai')).timestamp()
+                        except (ValueError, TypeError):
+                            continue
+                        if timestamp < self.memory.since() or message.get('senderId') != own:
+                            continue
+                        if any(message.get('text','').strip() == t['draft'].strip() for t in batch):
+                            continue
+                        candidates = []
+                        for original in batch:
+                            if not original['created'] <= timestamp <= original['created']+24*3600:
+                                continue
+                            status = classify_reply(original, message, own, cid)
+                            if status == 'learned' or (status == 'pending' and timestamp-original['created'] <= 1800):
+                                candidates.append((original, status))
+                        # Unquoted messages never establish a relation on their own.
+                        # Multiple possible questions stay out of memory entirely.
+                        if len(candidates) == 1 and self.config.get().get('memory_enabled') and timestamp >= self.memory.since():
+                            original, status = candidates[0]
+                            self.memory.add(dict(original, profile=profile), message, status)
+                except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
+                    failures += 1
+            self.memory_status = f'最近检查 {len(batches)} 个会话；{failures} 个暂不可读取。只学习启用后的已发送回复。'
+        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
+            self.memory_status = '暂时无法核对账号或读取回复；未新增样本，下轮重试'
+        finally:
+            self.memory_lock.release()
+
+    def memory_view(self):
+        return dict(status=self.memory_status, samples=self.memory.list())
+
+    def receive(self, msg, profile, own_id):
+        sender_id = msg.get('sender_id')
+        if not own_id or not sender_id:
+            raise ValueError('无法核对消息发送人，未建立回复任务')
+        if sender_id == own_id:
+            return
         self.store.ingest(dict(msg, profile=profile))
         self.wake.set()
 
@@ -99,6 +192,10 @@ class Service:
             try:
                 cfg = self.config.get()
                 task = self.store.start_analysis(task['id'], task['project_id'])
+                account = self.identity
+                memory_profile = account.get('corp_id', '')+':'+account.get('user_id', '')
+                eligible = account.get('user_id') and task['profile'] in (account.get('corp_id'), memory_profile)
+                cfg['reply_style'] = self.memory.context(dict(task, profile=memory_profile)) if cfg.get('memory_enabled') and eligible else {}
                 result = self.analyzer.analyze(task, cfg, self.store.context(task))
                 if result is None:
                     self.store.needs_project(task['id'])
@@ -166,3 +263,5 @@ class Service:
                 listener.stop()
         if self.worker:
             self.worker.join(timeout=5)
+        if self.memory_worker:
+            self.memory_worker.join(timeout=2)

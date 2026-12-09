@@ -16,6 +16,12 @@ def event(kind='user_im_message_receive_at', **body):
 
 
 class EventTests(unittest.TestCase):
+    def test_sender_identity_survives_flattened_events(self):
+        raw=parse_event(event())
+        self.assertEqual(raw['sender_id'],'sender1')
+        flat=parse_event(dict(type='user_im_message_receive_o2o_all',message_id='msg1',sender_open_dingtalk_id='self',sender='本人',content='本人发送'))
+        self.assertEqual(flat['sender_id'],'self')
+
     def test_all_private_mode_uses_one_targetless_subscription(self):
         specs=consume_specs({'listen_at':True,'private_mode':'all','contacts':[{'user_id':'42','name':'旧联系人'}]})
         self.assertEqual(len(specs),3)
@@ -58,7 +64,7 @@ class EventTests(unittest.TestCase):
         direct=dict(raw,event_type='user_im_message_receive_at')
         self.assertEqual(msg['key'],parse_event(direct)['key'])
         flat=dict(type='user_im_message_receive_group_all',message_id='msg1',conversation_id='cid1',
-                  sender='同事',content='请关注技术问题 @所有人 ')
+                  sender='同事',sender_open_dingtalk_id='sender1',content='请关注技术问题 @所有人 ')
         self.assertEqual(parse_event(flat),msg)
         flat['content']='普通消息'
         flat['quoted_message']={'content':'历史 @所有人'}
