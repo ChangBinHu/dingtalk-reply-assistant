@@ -25,8 +25,9 @@ function renderStatus() {
   const errors = status.listeners.filter(x=>x.error).map(x=>x.error);
   const connecting = status.listeners.some(x=>x.state!=='listening');
   const at=status.listeners.find(x=>x.name==='全部群 @我');
-  const priv=status.listeners.filter(x=>x.name!=='全部群 @我');
-  $('coverage').textContent='群 @我：'+(at?.state==='listening'?'监听中':state.config.listen_at?'等待连接':'已关闭')+' · 私聊：'+({all:'任何人',contacts:'指定联系人',off:'已关闭'}[state.config.private_mode])+(state.config.private_mode==='off'?'':priv.length&&priv.every(x=>x.state==='listening')?'（监听中）':'（未就绪）');
+  const atAll=status.listeners.find(x=>x.name==='全部群 @所有人');
+  const priv=status.listeners.filter(x=>!x.name.startsWith('全部群 @'));
+  $('coverage').textContent='群 @我：'+(at?.state==='listening'?'监听中':state.config.listen_at?'等待连接':'已关闭')+' · @所有人：'+(atAll?.state==='listening'?'监听中':state.config.listen_at?'等待连接':'已关闭')+' · 私聊：'+({all:'任何人',contacts:'指定联系人',off:'已关闭'}[state.config.private_mode])+(state.config.private_mode==='off'?'':priv.length&&priv.every(x=>x.state==='listening')?'（监听中）':'（未就绪）');
   const banner = status.connection_error || errors[0] || (connecting ? '正在连接钉钉消息流，请稍候…' : '');
   $('connection-banner').textContent = banner; $('connection-banner').hidden = !banner;
   $('listeners').replaceChildren(...status.listeners.map(item => {
@@ -43,7 +44,7 @@ function renderList() {
   $('task-list').replaceChildren(...shown.map(task=> {
     const button=el('button','task'+(selected===task.id?' selected':''));
     const top=el('div','task-top'); top.append(el('span','task-name',task.sender),badge(task.status));
-    const bottom=el('div','task-bottom'); bottom.append(el('span','',task.source==='sample'?'本地试运行':task.kind==='group'?'群里 @我':'私聊'),el('span','',time(task.created)));
+    const bottom=el('div','task-bottom'); bottom.append(el('span','',task.source==='sample'?'本地试运行':task.kind==='group'?'群提醒':'私聊'),el('span','',time(task.created)));
     button.append(top,el('div','task-text',task.text),bottom);
     button.onclick=action(async()=>{if(dirty&&!confirm('当前草稿尚未保存，切换后放弃修改？'))return; dirty=false; await selectTask(task.id);}); return button;
   }));
@@ -54,7 +55,7 @@ function section(label, content) { const node=el('div'); node.append(el('div','s
 function renderDetail() {
   if(!current)return;
   const t=current, detail=$('detail'); detail.replaceChildren();
-  const head=el('div','detail-header'), title=el('div'); title.append(el('h2','',t.sender),el('small','',(t.source==='sample'?'本地试运行 · 不会发送':t.kind==='group'?'群里 @我':'私聊')+' · '+time(t.created))); head.append(title,badge(t.status));
+  const head=el('div','detail-header'), title=el('div'); title.append(el('h2','',t.sender),el('small','',(t.source==='sample'?'本地试运行 · 不会发送':t.kind==='group'?'群提醒':'私聊')+' · '+time(t.created))); head.append(title,badge(t.status));
   const body=el('div','detail-body'); body.append(section('原始问题',el('div','original',t.text)));
   if(t.error)body.append(el('div','notice',t.error));
   const project=state.config.projects.find(p=>p.id===t.project_id);

@@ -18,14 +18,14 @@ def event(kind='user_im_message_receive_at', **body):
 class EventTests(unittest.TestCase):
     def test_all_private_mode_uses_one_targetless_subscription(self):
         specs=consume_specs({'listen_at':True,'private_mode':'all','contacts':[{'user_id':'42','name':'旧联系人'}]})
-        self.assertEqual(len(specs),2)
-        self.assertIn('user_im_message_receive_o2o_all',specs[1][1])
-        self.assertNotIn('--user',specs[1][1])
-        self.assertIn('--flatten',specs[1][1])
+        self.assertEqual(len(specs),3)
+        self.assertIn('user_im_message_receive_o2o_all',specs[-1][1])
+        self.assertNotIn('--user',specs[-1][1])
+        self.assertIn('--flatten',specs[-1][1])
 
     def test_private_off_creates_no_private_subscription(self):
         specs=consume_specs({'listen_at':True,'private_mode':'off','contacts':[{'user_id':'42','name':'旧联系人'}]})
-        self.assertEqual(len(specs),1)
+        self.assertEqual(len(specs),2)
 
     def test_all_private_raw_and_flat_event_have_same_target_and_key(self):
         raw=parse_event(event('user_im_message_receive_o2o_all'))
@@ -45,6 +45,30 @@ class EventTests(unittest.TestCase):
 
     def test_all_group_messages_are_not_accidentally_enabled(self):
         self.assertIsNone(parse_event(event('user_im_message_receive_group_all')))
+
+    def test_at_all_group_is_filtered_and_deduplicates_with_direct_mention(self):
+        raw=event('user_im_message_receive_group_all')
+        data=json.loads(raw['data'])
+        data['payload']['body']['content']='请关注技术问题 @所有人 '
+        raw['data']=json.dumps(data)
+        msg=parse_event(raw)
+        self.assertIsNotNone(msg)
+        self.assertEqual(msg['kind'],'group')
+        self.assertEqual(msg['target'],'cid1')
+        direct=dict(raw,event_type='user_im_message_receive_at')
+        self.assertEqual(msg['key'],parse_event(direct)['key'])
+        flat=dict(type='user_im_message_receive_group_all',message_id='msg1',conversation_id='cid1',
+                  sender='同事',content='请关注技术问题 @所有人 ')
+        self.assertEqual(parse_event(flat),msg)
+        flat['content']='普通消息'
+        flat['quoted_message']={'content':'历史 @所有人'}
+        self.assertIsNone(parse_event(flat))
+
+    def test_at_all_subscription_is_keyword_filtered(self):
+        specs=consume_specs({'listen_at':True,'private_mode':'off'})
+        args=next(args for _,args in specs if 'user_im_message_receive_group_all' in args)
+        self.assertEqual(args[args.index('--query')+1], '@所有人')
+        self.assertEqual(consume_specs({'listen_at':False,'private_mode':'off'}),[])
 
     def test_stream_process_is_received_and_stopped_gracefully(self):
         import sys
@@ -130,9 +154,9 @@ class EventTests(unittest.TestCase):
 
     def test_at_listener_and_each_configured_contact(self):
         specs = consume_specs({'listen_at': True, 'contacts': [{'user_id': '42', 'name': '同事'}], 'profile': ''})
-        self.assertEqual(len(specs), 2)
+        self.assertEqual(len(specs), 3)
         self.assertIn('user_im_message_receive_at', specs[0][1])
-        self.assertIn('42', specs[1][1])
+        self.assertIn('42', specs[-1][1])
 
 
 class RetrievalTests(unittest.TestCase):

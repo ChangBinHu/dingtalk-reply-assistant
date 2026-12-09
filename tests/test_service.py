@@ -59,7 +59,7 @@ class ServiceTests(unittest.TestCase):
                     while time.monotonic()<deadline and not service.listeners:
                         time.sleep(.02)
                     self.assertEqual(check.call_count, 2)
-                    self.assertEqual(len(service.listeners), 1)
+                    self.assertEqual(len(service.listeners), 2)
                     self.assertEqual(service.connection_error, '')
                 finally:
                     service.stop()

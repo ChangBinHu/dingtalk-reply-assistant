@@ -6,13 +6,14 @@ import time
 
 
 AT = 'user_im_message_receive_at'
+GROUP_ALL = 'user_im_message_receive_group_all'
 PRIVATE = 'user_im_message_receive_o2o'
 PRIVATE_ALL = 'user_im_message_receive_o2o_all'
 
 
 def parse_event(raw):
     kind = raw.get('event_type', raw.get('type', ''))
-    if kind not in (AT, PRIVATE, PRIVATE_ALL):
+    if kind not in (AT, GROUP_ALL, PRIVATE, PRIVATE_ALL):
         return None
     data = raw.get('data', {})
     if isinstance(data, str):
@@ -29,7 +30,7 @@ def parse_event(raw):
                     senderOpenDingTalkId=raw.get('sender_open_dingtalk_id'),
                     openMessageId=raw.get('message_id'), sender=raw.get('sender'),
                     content=raw.get('content'))
-    target = body.get('openConversationId') if kind == AT else body.get('senderOpenDingTalkId')
+    target = body.get('openConversationId') if kind in (AT, GROUP_ALL) else body.get('senderOpenDingTalkId')
     message_id = body.get('openMessageId') or raw.get('event_id') or raw.get('id')
     if not isinstance(target, str) or not target or not isinstance(message_id, str) or not message_id:
         raise ValueError('缺少可验证的消息 ID 或回复目标，未建立回复任务')
@@ -43,12 +44,16 @@ def parse_event(raw):
         content = content.get('text', content.get('content', ''))
         if isinstance(content, dict):
             content = content.get('content', '')
+    # DWS currently exposes mention text, not a structured at-all flag.
+    # Only inspect the current message body, never nested quotes/forwards.
+    if kind == GROUP_ALL and (not isinstance(content, str) or '@所有人' not in content):
+        return None
     if not isinstance(content, str) or not content.strip():
         content = '[非文本消息：请在钉钉查看原消息，并补充问题文字后分析]'
     sender = body.get('sender', '未知联系人')
     if not isinstance(sender, str):
         sender = '未知联系人'
-    return dict(key=f'{target}:{message_id}', kind='group' if kind == AT else 'private',
+    return dict(key=f'{target}:{message_id}', kind='group' if kind in (AT, GROUP_ALL) else 'private',
                 target=target, sender=sender, text=content[:16000], source='live')
 
 
@@ -61,6 +66,7 @@ def consume_specs(config):
     base = prefix(config.get('profile', '')) + ['event', 'consume']
     if config.get('listen_at', True):
         specs.append(('全部群 @我', base+[AT, '--flatten', '--format', 'ndjson']))
+        specs.append(('全部群 @所有人', base+[GROUP_ALL, '--query', '@所有人', '--flatten', '--format', 'ndjson']))
     mode = config.get('private_mode', 'contacts')
     if mode == 'all':
         specs.append(('所有人私聊', base+[PRIVATE_ALL, '--flatten', '--format', 'ndjson']))
