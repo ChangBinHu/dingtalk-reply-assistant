@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const labels = {queued:'排队中',analyzing:'分析中',needs_project:'待选项目',review:'待审核',sent:'已发送',sending:'发送中',send_unknown:'待核实发送',failed:'分析失败',dismissed:'已忽略'};
+const labels = {queued:'排队中',analyzing:'分析中',needs_project:'待选项目',review:'待审核',sent:'已发送',sending:'发送中',send_unknown:'待核实发送',failed:'分析失败',dismissed:'已忽略',resolved:'已处理'};
 let state, tasks = [], current = null, selected = null, filter = 'pending', view = 'inbox', dirty = false, prepared = null, polling = false;
 function el(tag, className, text) { const node = document.createElement(tag); if(className) node.className = className; if(text !== undefined) node.textContent = text; return node; }
 function toast(text) { $('toast').textContent = text; $('toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => $('toast').hidden = true, 5000); }
@@ -39,8 +39,8 @@ function renderList() {
   $('count-review').textContent = tasks.filter(t=>t.status==='review').length;
   $('count-working').textContent = tasks.filter(t=>['queued','analyzing'].includes(t.status)).length;
   $('count-sent').textContent = tasks.filter(t=>t.status==='sent').length;
-  $('nav-count').textContent = tasks.filter(t=>!['sent','dismissed'].includes(t.status)).length;
-  const shown = tasks.filter(t=>filter==='all'||(filter==='sent'?t.status==='sent':!['sent','dismissed'].includes(t.status)));
+  $('nav-count').textContent = tasks.filter(t=>!['sent','dismissed','resolved'].includes(t.status)).length;
+  const shown = tasks.filter(t=>filter==='all'||(filter==='sent'?t.status==='sent':!['sent','dismissed','resolved'].includes(t.status)));
   $('task-list').replaceChildren(...shown.map(task=> {
     const button=el('button','task'+(selected===task.id?' selected':''));
     const top=el('div','task-top'); top.append(el('span','task-name',task.sender),badge(task.status));

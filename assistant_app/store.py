@@ -63,8 +63,8 @@ class Store:
     def list(self, limit=200):
         with self.db() as db:
             return [self.unpack(r) for r in db.execute('''SELECT * FROM tasks
-                WHERE status NOT IN ('sent','dismissed') OR id IN (
-                    SELECT id FROM tasks WHERE status IN ('sent','dismissed') ORDER BY created DESC LIMIT ?)
+                WHERE status NOT IN ('sent','dismissed','resolved') OR id IN (
+                    SELECT id FROM tasks WHERE status IN ('sent','dismissed','resolved') ORDER BY created DESC LIMIT ?)
                 ORDER BY created DESC''', (limit,))]
 
     def next_queued(self):
@@ -122,6 +122,10 @@ class Store:
     def dismiss(self, task_id, version):
         return self.update(task_id, {'queued', 'analyzing', 'review', 'needs_project', 'failed'},
                            {'status': 'dismissed'}, version)
+
+    def resolve(self, task_id, version, reason):
+        return self.update(task_id, {'queued', 'analyzing', 'review', 'needs_project', 'failed'},
+                           {'status': 'resolved', 'error': reason}, version)
 
     def claim_send(self, task_id, version, confirmed):
         if confirmed is not True:

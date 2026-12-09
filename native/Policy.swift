@@ -14,6 +14,21 @@ struct ReplyTask: Decodable {
     let draft: String?
 }
 
+struct ReplyCheckContext: Equatable {
+    let key:String
+    let chat:String
+    let messages:[String]
+    init(task:ReplyTask,chat:String,messages:[String]) {
+        key=task.id+":"+String(task.version)+":"+task.profile+":"+task.target
+        self.chat=chat;self.messages=messages
+    }
+}
+
+struct CheckedReply: Decodable {
+    let verified:Bool
+    let task:ReplyTask
+}
+
 // AX does not expose the public conversation ID. Require a message match as well
 // as a name match, and explicit human confirmation. Never match by name alone.
 func candidates(_ tasks: [ReplyTask], title: String, visible: [String]) -> [ReplyTask] {

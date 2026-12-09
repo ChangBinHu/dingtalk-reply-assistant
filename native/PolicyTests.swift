@@ -9,6 +9,12 @@ import CoreGraphics
         return try JSONDecoder().decode(ReplyTask.self, from: JSONSerialization.data(withJSONObject: row))
     }
     let one = try task()
+    let checked=ReplyCheckContext(task:one,chat:"同事",messages:["问题"])
+    assert(checked == ReplyCheckContext(task:one,chat:"同事",messages:["问题"]))
+    assert(checked != ReplyCheckContext(task:one,chat:"同事",messages:["问题","我的回复","ok"]))
+    assert(checked != ReplyCheckContext(task:one,chat:"其他会话",messages:["问题"]))
+    let revised=try task(["version":2])
+    assert(checked != ReplyCheckContext(task:revised,chat:"同事",messages:["问题"]))
     assert(candidates([one], title:"同事", visible:["问题"]).count == 1)
     assert(candidates([one], title:"同事", visible:[]).isEmpty)
     assert(candidates([one], title:"其他人", visible:["问题"]).isEmpty)

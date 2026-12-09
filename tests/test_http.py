@@ -83,6 +83,18 @@ class HttpTests(unittest.TestCase):
             self.assertIsNone(data['path'])
             choose.assert_called_once_with('')
 
+    def test_reply_reconciliation_requires_token_and_version(self):
+        from unittest.mock import patch
+        task=self.service.store.ingest(dict(key='peer:original',kind='private',target='peer',sender='同事',text='问题',source='live'))
+        path='/api/tasks/'+task['id']+'/reconcile'
+        with patch.object(self.service,'reconcile_reply',return_value={'verified':True,'task':task}) as check:
+            self.assertEqual(self.request('POST',path,{'version':task['version']})[0],403)
+            check.assert_not_called()
+            self.assertEqual(self.request('POST',path,{},self.headers())[0],400)
+            check.assert_not_called()
+            self.assertEqual(self.request('POST',path,{'version':task['version']},self.headers())[0],200)
+            check.assert_called_once_with(task['id'],task['version'])
+
     def test_dns_rebinding_host_is_rejected(self):
         code, _ = self.request('GET', '/api/state', headers={'Host': 'evil.example'})
         self.assertEqual(code, 403)

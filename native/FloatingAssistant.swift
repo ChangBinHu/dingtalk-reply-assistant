@@ -133,6 +133,8 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     var status = "等待钉钉聊天窗口"
     var navigation: ReplyNavigation?
     var navigationFingerprint: String?
+    var checkedReplyContext:ReplyCheckContext?
+    var verifiedReplyContext:ReplyCheckContext?
     let desktopAssistant = DesktopAssistant()
     let session = URLSession(configuration:.ephemeral)
     var backend:BackendLauncher?
@@ -164,6 +166,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             guard let self=self else {return}
             self.clear("正在定位对应会话草稿")
             self.navigation=link;self.navigationFingerprint=nil
+            self.checkedReplyContext=nil;self.verifiedReplyContext=nil
             self.suppressedChat=nil;self.lastFetch=Date.distantPast
         }
         if backend == nil {desktopAssistant.start()}
@@ -355,7 +358,10 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             navigation=nil;navigationFingerprint=nil
         }
         if navigation?.title == chat.title {navigationFingerprint=chat.fingerprint}
-        if lastChat != chat.fingerprint {suppressedChat=nil;lastChat=chat.fingerprint}
+        if lastChat != chat.fingerprint {
+            suppressedChat=nil;lastChat=chat.fingerprint
+            checkedReplyContext=nil;verifiedReplyContext=nil
+        }
         guard suppressedChat != chat.fingerprint else {clear("当前会话已开始编辑或收起建议，切换会话后恢复");return}
         guard chat.input.isEmpty else {clear("输入框已有文字，保留原内容，不覆盖");return}
         if preview {
@@ -364,7 +370,9 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             adopt.title="预览模式不能采纳"
             guard position(chat) else {clear("输入框可见空间不足，灰色建议已隐藏");return};panel.orderFrontRegardless();actionPanel.orderFrontRegardless();status="样式预览，不读取或填入草稿";report();return
         }
-        if let previous=snapshot, !chat.same(as:previous) {clear("会话已切换，正在重新匹配")}
+        if let previous=snapshot, !chat.same(as:previous) || chat.messages != previous.messages {
+            clear("聊天内容已变化，正在重新核对回复状态")
+        }
         if panel.isVisible && !position(chat) {clear("输入框可见空间不足，灰色建议已隐藏");return}
         guard !busy && !adoptionPending && Date().timeIntervalSince(lastFetch)>=1 else {return}
         busy=true;lastFetch=Date()
@@ -402,13 +410,38 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                 return
             }
             guard let selected=matches.first else {self.busy=false;self.clear("当前会话没有唯一且可核对的草稿（需完整原消息匹配）");return}
+            let context=ReplyCheckContext(task:selected,chat:chat.fingerprint,messages:chat.messages)
+            if self.checkedReplyContext != context {
+                self.checkedReplyContext=context;self.verifiedReplyContext=nil
+                self.task=nil;self.snapshot=chat;self.adopt.isEnabled=false
+                self.panel.orderOut(nil);self.actionPanel.orderOut(nil)
+                self.status="正在核对消息是否已经回复";self.report()
+                self.reconcileReply(selected) { result in
+                    self.busy=false
+                    guard self.epoch == requestedEpoch,let now=currentChat(),now.same(as:chat),
+                          now.messages == chat.messages,self.foregroundAllowed() else {
+                        if self.checkedReplyContext == context {self.checkedReplyContext=nil}
+                        return
+                    }
+                    guard let result=result,result.verified,result.task.status == "review",
+                          result.task.version == selected.version else {
+                        self.clear(result?.task.status == "resolved" ? "该消息已处理，旧建议已收起" : "暂时无法核对回复状态；切换会话后重试")
+                        return
+                    }
+                    self.verifiedReplyContext=context;self.lastFetch=Date.distantPast
+                }
+                return
+            }
+            guard self.verifiedReplyContext == context else {
+                self.busy=false;self.clear("回复状态尚未通过核对；切换会话后重试");return
+            }
             self.request("/api/tasks/"+selected.id) { data in
                 self.busy=false
                 guard self.epoch == requestedEpoch else {return}
                 guard let data=data,let full=try? JSONDecoder().decode(ReplyTask.self,from:data),
                       full.status == "review",full.version == selected.version,
                       let draft=full.draft,!draft.isEmpty,
-                      let now=currentChat(),now.same(as:chat),now.input.isEmpty,
+                      let now=currentChat(),now.same(as:chat),now.input.isEmpty,now.messages == chat.messages,
                       self.foregroundAllowed(), self.matchingTasks([full],chat:now).count == 1 else {self.clear("草稿或当前会话已变化，重新匹配中");return}
                 if self.task?.id != full.id || self.task?.version != full.version || self.task?.draft != full.draft {
                     self.expanded=false;self.expansionPreference=nil;self.suggestionScroll.contentView.scroll(to:.zero)
@@ -476,17 +509,39 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {completion(valid ? data:nil)}
         }.resume()
     }
+    func reconcileReply(_ task:ReplyTask,completion:@escaping(CheckedReply?)->Void) {
+        request("/api/state") { [weak self] data in
+            guard let self=self,let data=data,
+                  let state=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+                  let token=state["token"] as? String else {completion(nil);return}
+            var request=URLRequest(url:URL(string:"http://127.0.0.1:8765/api/tasks/"+task.id+"/reconcile")!)
+            request.httpMethod="POST";request.timeoutInterval=90
+            request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            request.setValue(token,forHTTPHeaderField:"X-Assistant-Token")
+            request.httpBody=try? JSONSerialization.data(withJSONObject:["version":task.version])
+            self.session.dataTask(with:request) {data,response,_ in
+                let valid=(response as? HTTPURLResponse)?.statusCode == 200 && (data?.count ?? 0)<4_000_000
+                let checked=valid ? data.flatMap {try? JSONDecoder().decode(CheckedReply.self,from:$0)} : nil
+                DispatchQueue.main.async {completion(checked)}
+            }.resume()
+        }
+    }
     @objc func accept() {adoptDraft(source:"button")}
     func adoptDraft(source: String) {
         guard !adoptionPending, !preview, adopt.isEnabled, let before=snapshot,let expected=task else {return}
         let approvedEpoch = epoch
         // The named button or consumed Enter confirms this draft and destination.
         adoptionPending=true;adopt.isEnabled=false
-        request("/api/tasks/"+expected.id) { [weak self] data in
+        reconcileReply(expected) { [weak self] result in
             guard let self=self else {return}
             defer {self.adoptionPending=false}
-            guard self.epoch == approvedEpoch,let data=data,let fresh=try? JSONDecoder().decode(ReplyTask.self,from:data),
+            guard self.epoch == approvedEpoch,let result=result,result.verified else {
+                self.clear("采纳已取消：无法核对最新回复状态");return
+            }
+            let fresh=result.task
+            guard
                   let now=currentChat(),let draft=fresh.draft,!draft.isEmpty,
+                  now.messages == before.messages,
                   mayAdopt(sameConversation:now.same(as:before),sameEditor:CFEqual(now.editor,before.editor),
                            empty:now.input.isEmpty,confirmed:true,
                            frontmost:self.foregroundAllowed(),
@@ -495,8 +550,8 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                 self.clear("采纳已取消：会话、输入内容或草稿发生变化");return
             }
             // Direct AX assignment only. No clipboard, keystrokes, Enter, or send endpoint.
-            let result=AXUIElementSetAttributeValue(now.editor,kAXValueAttribute as CFString,draft as CFString)
-            if result == .success && string(now.editor,kAXValueAttribute) == draft {
+            let writeResult=AXUIElementSetAttributeValue(now.editor,kAXValueAttribute as CFString,draft as CFString)
+            if writeResult == .success && string(now.editor,kAXValueAttribute) == draft {
                 self.validation["adoptionSource"]=source
                 self.validation["filledTextVerified"]=true
                 self.validation["filledCharacterCount"]=draft.count

@@ -127,7 +127,9 @@ def make_server(service, port=8765):
                     version = data.get('version')
                     if type(version) is not int:
                         raise ValueError('缺少审核版本，请刷新页面')
-                    if action == 'draft':
+                    if action == 'reconcile':
+                        result = service.reconcile_reply(task_id, version)
+                    elif action == 'draft':
                         result = service.store.edit_draft(task_id, version, data.get('text'))
                     elif action == 'send':
                         result = service.approve(task_id, version, data.get('confirmed'))

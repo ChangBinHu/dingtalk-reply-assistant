@@ -13,6 +13,7 @@ from .analysis import Analyzer
 from .config import Config
 from .dingtalk import Listener, consume_specs, identity, send_message, conversation_link
 from .store import Conflict, Store
+from .reply_state import ACTIVE, is_acknowledgement, reply_resolution
 
 
 class Service:
@@ -27,6 +28,7 @@ class Service:
         self.memory_lock = threading.Lock()
         self.memory_worker = None
         self.memory_offset = 0
+        self.reply_check_lock = threading.Lock()
         self.token = secrets.token_urlsafe(32)
         self.sender = sender or send_message
         self.analyzer = analyzer or Analyzer()
@@ -46,6 +48,9 @@ class Service:
         self.listen_enabled = listen
         self.store.recover()
         for task in self.store.list():
+            if task['source'] == 'live' and task['status'] in ACTIVE and is_acknowledgement(task['text']):
+                self.store.resolve(task['id'], task['version'], '确认或结束语，无需生成回复')
+                continue
             if task['source'] == 'live' and is_system_private(task) and task['status'] in {'queued', 'analyzing', 'review', 'needs_project', 'failed'}:
                 self.store.dismiss(task['id'], task['version'])
         self.worker = threading.Thread(target=self.work, daemon=True, name='analysis-worker')
@@ -173,6 +178,44 @@ class Service:
     def memory_view(self):
         return dict(status=self.memory_status, samples=self.memory.list())
 
+    def reconcile_reply(self, task_id, version):
+        """On-demand at display/context change/adoption, never a history polling loop."""
+        task = self.store.get(task_id)
+        if task['version'] != version:
+            raise Conflict('草稿版本已变化，请重新匹配')
+        if task['source'] != 'live' or task['status'] not in ACTIVE:
+            return dict(verified=False, task=task)
+        if not self.reply_check_lock.acquire(blocking=False):
+            raise ValueError('正在核对回复状态，请稍后重试')
+        try:
+            account = identity(task['profile'])
+            canonical = account.get('corp_id', '')+':'+account.get('user_id', '')
+            if not account.get('user_id') or task['profile'] not in (account['corp_id'], canonical):
+                raise ValueError('无法核对任务账号，暂停展示建议')
+            own = own_open_id(canonical, account['user_id'])
+            scoped = dict(task, profile=canonical)
+            link = conversation_link(scoped)
+            cid = parse_qs(urlsplit(link['url']).query).get('openConversationId', [''])[0]
+            messages = recent_reply_messages(scoped)
+            verified = False
+            for candidate in self.store.list():
+                if (candidate['source'] != 'live' or candidate['status'] not in ACTIVE or
+                        any(candidate[k] != task[k] for k in ('profile', 'target', 'kind'))):
+                    continue
+                checked, reason = reply_resolution(candidate, messages, own, cid)
+                if candidate['id'] == task_id:
+                    verified = checked
+                if is_acknowledgement(candidate['text']):
+                    reason = '确认或结束语，无需生成回复'
+                if reason:
+                    try:
+                        self.store.resolve(candidate['id'], candidate['version'], reason)
+                    except Conflict:
+                        pass  # Never overwrite concurrent editing/sending decisions.
+            return dict(verified=verified, task=self.store.get(task_id))
+        finally:
+            self.reply_check_lock.release()
+
     def receive(self, msg, profile, own_id):
         sender_id = msg.get('sender_id')
         if not own_id or not sender_id:
@@ -181,7 +224,14 @@ class Service:
             return
         if is_system_private(msg):
             return
-        self.store.ingest(dict(msg, profile=profile))
+        task = self.store.ingest(dict(msg, profile=profile))
+        if is_acknowledgement(msg['text']):
+            if task['status'] in ACTIVE:
+                try:
+                    self.store.resolve(task['id'], task['version'], '确认或结束语，无需生成回复')
+                except Conflict:
+                    pass
+            return
         self.wake.set()
 
     def sample(self, text):
@@ -200,6 +250,9 @@ class Service:
                 self.wake.clear()
                 continue
             try:
+                if task['source'] == 'live' and is_acknowledgement(task['text']):
+                    self.store.resolve(task['id'], task['version'], '确认或结束语，无需生成回复')
+                    continue
                 if task['source'] == 'live' and is_system_private(task):
                     self.store.dismiss(task['id'], task['version'])
                     continue
