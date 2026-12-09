@@ -24,3 +24,11 @@
 ### 避免遮挡输入区
 
 浮层改为 116 点高，正文约两行可滚动，增加关闭按钮。底边在 AX 编辑框顶边上方 56 点，为格式工具栏留空；屏幕容纳不下时隐藏，不向下挤入编辑区域。加入负坐标副屏、空间不足、窄屏的几何约束测试，原生测试与构建通过。安装更新后本机应用重新报告 trusted=false，需要重新添加辅助功能授权，新的实际布局尚未目视验收。预览已关闭，没有写入或发送消息。
+
+### 更新保留授权修复
+
+根因：旧脚本 codesign --sign - 生成 ad-hoc 签名，designated requirement 是每次构建的 cdhash。现已生成固定本机代码签名证书，私钥存登录钥匙串不可导出，仅 codesign ACL；证书限制为 codeSigning、CA false，未添加信任根。DR 固定为 bundle identifier + certificate leaf 指纹，不使用宽泛 identifier-only 匹配。
+
+验证：两个不同 Info.plist 版本的构建 CDHash 不同、DR 相同，均通过 codesign verify strict。用户为固定签名 v2 授权后，实际构建安装 v3 并启动，应用 status 仍 trusted=true，未再次授权。45 项 Python 测试通过，包含无效签名拒绝、编译失败保留旧包、KeyboardInterrupt/OSError 替换回滚；复审通过。
+
+真实回复目标为姚换春私聊，草稿已生成且保持 review，没有发送回执。采纳测试当前仍等待钉钉处于前台；未写入、未发送，不能宣称端到端采纳已完成。
