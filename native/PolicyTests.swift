@@ -22,12 +22,19 @@ import CoreGraphics
         assert(!mayAdopt(sameConversation:flags[0],sameEditor:flags[1],empty:flags[2],confirmed:flags[3],frontmost:flags[4],versionMatches:flags[5]))
     }
     let screen=CGRect(x:-1500,y:-300,width:1500,height:1000)
-    let editor=CGRect(x:-900,y:-200,width:600,height:150)
+    let window=CGRect(x:-1450,y:-250,width:900,height:900)
+    let editor=CGRect(x:-1000,y:-200,width:400,height:150)
     let size=CGSize(width:490,height:116)
-    let placed=suggestionFrame(editor:editor,screen:screen,size:size)!
-    assert(!placed.intersects(editor) && placed.minY >= editor.maxY+56)
-    assert(suggestionFrame(editor:CGRect(x:-900,y:600,width:600,height:80),screen:screen,size:size) == nil)
-    assert(suggestionFrame(editor:editor,screen:CGRect(x:0,y:0,width:400,height:800),size:size) == nil)
+    let placed=suggestionFrame(editor:editor,window:window,screen:screen,size:size)!
+    assert(!placed.intersects(window) && screen.contains(placed))
+    assert(placed.minX >= window.maxX+16)
+    let rightWindow=CGRect(x:-950,y:-250,width:900,height:900)
+    let left=suggestionFrame(editor:editor,window:rightWindow,screen:screen,size:size)!
+    assert(left.maxX <= rightWindow.minX-16)
+    assert(suggestionFrame(editor:editor,window:screen,screen:screen,size:size) == nil)
+    let wide=CGRect(x:-1500,y:-300,width:1500,height:700)
+    let above=suggestionFrame(editor:editor,window:wide,screen:screen,size:size)!
+    assert(above.minY >= wide.maxY+16 && !above.intersects(wide))
     print("PASS: conversation/message matching, ambiguity, samples, groups, adoption gates")
  }
 }

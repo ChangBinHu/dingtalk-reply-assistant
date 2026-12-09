@@ -30,12 +30,18 @@ func mayAdopt(sameConversation: Bool, sameEditor: Bool, empty: Bool,
     sameConversation && sameEditor && empty && confirmed && frontmost && versionMatches
 }
 
-// Keep clear of the editor and its formatting toolbar. Never clamp downward
-// into the composer when there is insufficient space on this display.
-func suggestionFrame(editor: CGRect, screen: CGRect, size: CGSize) -> CGRect? {
-    guard size.width <= screen.width else { return nil }
+// A suggestion must be entirely outside DingTalk, including its message list.
+// Try the right, left, top and bottom; fail closed for full-screen windows.
+func suggestionFrame(editor: CGRect, window: CGRect, screen: CGRect, size: CGSize) -> CGRect? {
+    guard size.width <= screen.width, size.height <= screen.height else { return nil }
+    let gap: CGFloat = 16
+    let y = min(max(editor.minY, screen.minY), screen.maxY-size.height)
     let x = min(max(editor.minX, screen.minX), screen.maxX-size.width)
-    let rect = CGRect(x:x, y:editor.maxY+56, width:size.width, height:size.height)
-    guard screen.contains(rect), !rect.intersects(editor) else { return nil }
-    return rect
+    let origins = [CGPoint(x:window.maxX+gap,y:y),
+                   CGPoint(x:window.minX-gap-size.width,y:y),
+                   CGPoint(x:x,y:window.maxY+gap),
+                   CGPoint(x:x,y:window.minY-gap-size.height)]
+    return origins.map { CGRect(origin:$0,size:size) }.first {
+        screen.contains($0) && !$0.intersects(window)
+    }
 }

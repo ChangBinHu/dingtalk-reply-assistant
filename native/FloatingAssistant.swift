@@ -170,11 +170,11 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             heading.stringValue="样式预览 · " + chat.title + " · 不会填入或发送"
             suggestion.string="这里会灰色展示整理好的回复建议。正式建议生成后，核对当前私聊与原消息，再点击采纳；最后由你在钉钉手动发送。"
             confirm.title="预览模式不能采纳"
-            guard position(chat) else {clear("输入框附近空间不足，已隐藏建议");return};panel.orderFrontRegardless();status="样式预览，不读取或填入草稿";report();return
+            guard position(chat) else {clear("窗口外侧空间不足，建议已收起；可缩小钉钉窗口或打开审核页面");return};panel.orderFrontRegardless();status="样式预览，不读取或填入草稿";report();return
         }
         confirm.isEnabled=true
         if let previous=snapshot, !chat.same(as:previous) {clear("会话已切换，正在重新匹配")}
-        if panel.isVisible && !position(chat) {clear("输入框附近空间不足，已隐藏建议");return}
+        if panel.isVisible && !position(chat) {clear("窗口外侧空间不足，建议已收起；可缩小钉钉窗口或打开审核页面");return}
         guard !busy else {return};busy=true
         request("/api/tasks") { [weak self] data in
             guard let self=self else{return}
@@ -196,7 +196,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                 self.task=full;self.snapshot=now
                 self.heading.stringValue="建议回复 · \(now.title) · 仅你可见，尚未发送"
                 self.suggestion.string=draft;self.confirm.title="确认是与「\(now.title)」的私聊，非群聊"
-                self.confirmationChanged();guard self.position(now) else {self.clear("输入框附近空间不足，已隐藏建议");return};self.panel.orderFrontRegardless()
+                self.confirmationChanged();guard self.position(now) else {self.clear("窗口外侧空间不足，建议已收起；可缩小钉钉窗口或打开审核页面");return};self.panel.orderFrontRegardless()
                 self.status="已匹配私聊草稿与空输入框；会话类型和收件人需你核对";self.report()
             }
         }
@@ -204,8 +204,10 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     @discardableResult func position(_ chat: ChatSnapshot) -> Bool {
         let primaryHeight=NSScreen.screens.first?.frame.height ?? 0
         let editor=NSRect(x:chat.rect.minX,y:primaryHeight-chat.rect.maxY,width:chat.rect.width,height:chat.rect.height)
+        guard let axWindow=frame(chat.window) else {return false}
+        let window=NSRect(x:axWindow.minX,y:primaryHeight-axWindow.maxY,width:axWindow.width,height:axWindow.height)
         guard let screen=NSScreen.screens.first(where: { $0.frame.intersects(editor) })?.visibleFrame,
-              let rect=suggestionFrame(editor:editor,screen:screen,size:panel.frame.size) else {return false}
+              let rect=suggestionFrame(editor:editor,window:window,screen:screen,size:panel.frame.size) else {return false}
         panel.setFrameOrigin(rect.origin)
         return true
     }
