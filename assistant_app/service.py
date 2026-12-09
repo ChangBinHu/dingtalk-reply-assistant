@@ -8,12 +8,14 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit, parse_qs
 from .memory import Memory, classify_reply
-from .dingtalk import own_open_id, recent_reply_messages, is_system_private
+from .dingtalk import own_open_id, recent_reply_messages
 
 from .analysis import Analyzer
 from .auth import DwsAuth
 from .account_cache import AccountCache
 from .conversation_cache import ConversationCache
+from .bot_filter import BotFilter
+from .system_messages import system_message_category
 from .config import Config
 from .dingtalk import Listener, consume_specs, identity, send_message, conversation_link
 from .store import Conflict, Store
@@ -36,6 +38,7 @@ class Service:
         self.account_cache = AccountCache(lambda profile: identity(profile))
         self.conversation_cache = ConversationCache(lambda task: conversation_link(task), state_dir/'conversation-cache.json')
         self.started = False
+        self.bot_filter = BotFilter()
         self.token = secrets.token_urlsafe(32)
         self.sender = sender or send_message
         self.analyzer = analyzer or Analyzer()
@@ -56,12 +59,11 @@ class Service:
         self.listen_enabled = listen
         self.started = True
         self.store.recover()
+        self.dismiss_system_events()
         for task in self.store.list():
             if task['source'] == 'live' and task['status'] in ACTIVE and is_acknowledgement(task['text']):
                 self.store.resolve(task['id'], task['version'], '确认或结束语，无需生成回复')
                 continue
-            if task['source'] == 'live' and is_system_private(task) and task['status'] in {'queued', 'analyzing', 'review', 'needs_project', 'failed'}:
-                self.store.dismiss(task['id'], task['version'])
         self.worker = threading.Thread(target=self.work, daemon=True, name='analysis-worker')
         self.worker.start()
         if listen:
@@ -140,7 +142,7 @@ class Service:
             tasks = [t for t in self.store.list() if t['source']=='live'
                      and t['profile'] in (account['corp_id'], profile)
                      and not (t['kind']=='private' and t['target']==own)
-                     and not is_system_private(t)
+                     and not system_message_category(t)
                      and t['created'] > time.time()-48*3600
                      and t['status'] not in ('dismissed', 'sent')]
             groups = {}
@@ -241,7 +243,9 @@ class Service:
             raise ValueError('无法核对消息发送人，未建立回复任务')
         if sender_id == own_id:
             return
-        if is_system_private(msg):
+        if system_message_category(msg):
+            return
+        if self.listen_enabled and self.bot_filter.is_bot(dict(msg, profile=profile)):
             return
         task = self.store.ingest(dict(msg, profile=profile))
         if is_acknowledgement(msg['text']):
@@ -263,7 +267,27 @@ class Service:
         self.wake.set()
         return task
 
+    def dismiss_system_events(self):
+        for task in self.store.list():
+            if task['status'] in {'queued', 'analyzing', 'review', 'needs_project', 'failed'} and system_message_category(task):
+                try:
+                    self.store.dismiss(task['id'], task['version'])
+                except Conflict:
+                    pass
+
+    def dismiss_bot_tasks(self):
+        for task in self.store.list():
+            if self.stop_event.is_set():
+                break
+            if task['status'] in {'queued', 'analyzing', 'review', 'needs_project', 'failed'} and self.bot_filter.is_bot(task):
+                try:
+                    self.store.dismiss(task['id'], task['version'])
+                except Conflict:
+                    pass
+
     def work(self):
+        if self.listen_enabled:
+            self.dismiss_bot_tasks()
         while not self.stop_event.is_set():
             task = self.store.next_queued()
             if not task:
@@ -274,7 +298,7 @@ class Service:
                 if task['source'] == 'live' and is_acknowledgement(task['text']):
                     self.store.resolve(task['id'], task['version'], '确认或结束语，无需生成回复')
                     continue
-                if task['source'] == 'live' and is_system_private(task):
+                if task['source'] == 'live' and system_message_category(task):
                     self.store.dismiss(task['id'], task['version'])
                     continue
                 cfg = self.config.get()

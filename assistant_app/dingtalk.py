@@ -5,23 +5,13 @@ import threading
 import time
 from urllib.parse import urlencode
 from .runtime import dws_command
+from .system_messages import system_message_category
 
 
 AT = 'user_im_message_receive_at'
 GROUP_ALL = 'user_im_message_receive_group_all'
 PRIVATE = 'user_im_message_receive_o2o'
 PRIVATE_ALL = 'user_im_message_receive_o2o_all'
-
-
-# Built-in product exclusions, not a user-managed contact list.
-SYSTEM_PRIVATE_IDS = {'D8357YXQfsiS0LcbaYJZGt2giEiE', 'DiSN1LZRk2b2yxaQ1mUYxhuQiEiE'}
-SYSTEM_PRIVATE_NAMES = {'邮箱助手', '钉钉运动'}
-
-
-def is_system_private(message):
-    return message.get('kind') == 'private' and (
-        message.get('sender_id', message.get('target')) in SYSTEM_PRIVATE_IDS
-        or message.get('sender', '').strip() in SYSTEM_PRIVATE_NAMES)
 
 
 def parse_event(raw):
@@ -66,8 +56,9 @@ def parse_event(raw):
     sender = body.get('sender', '未知联系人')
     if not isinstance(sender, str):
         sender = '未知联系人'
-    return dict(key=f'{target}:{message_id}', kind='group' if kind in (AT, GROUP_ALL) else 'private',
+    message = dict(key=f'{target}:{message_id}', kind='group' if kind in (AT, GROUP_ALL) else 'private',
                 target=target, sender=sender, sender_id=body.get('senderOpenDingTalkId', ''), text=content[:16000], source='live')
+    return None if system_message_category(message) else message
 
 
 def prefix(profile):

@@ -56,16 +56,16 @@ class AnalyzerTests(unittest.TestCase):
 
 
 class ServiceTests(unittest.TestCase):
-    def test_system_private_messages_are_filtered_without_configuration(self):
+    def test_display_names_and_legacy_ids_do_not_prove_system_identity(self):
         with tempfile.TemporaryDirectory() as temp:
             service=Service(Path(temp))
             for name in ['邮箱助手','钉钉运动']:
-                msg=dict(key=name,kind='private',target='service-id',sender=name,sender_id='service-id',text='通知',source='live')
+                msg=dict(key=name,kind='private',target='service-id',sender=name,sender_id='service-id',text='请帮忙确认问题',source='live')
                 service.receive(msg,'corp','self')
-            self.assertEqual(service.store.list(),[])
-            service.receive(dict(msg,key='human',sender='普通同事',target='human-id',sender_id='human-id'),'corp','self')
-            service.receive(dict(msg,key='group',kind='group',target='cid'),'corp','self')
-            self.assertEqual(len(service.store.list()),2)
+            msg=dict(msg,key='legacy',target='D8357YXQfsiS0LcbaYJZGt2giEiE',sender_id='D8357YXQfsiS0LcbaYJZGt2giEiE')
+            service.receive(msg,'corp','self')
+            self.assertEqual(len(service.store.list()),3)
+            service.stop()
 
     def test_own_outgoing_messages_never_create_reply_tasks(self):
         with tempfile.TemporaryDirectory() as temp:
