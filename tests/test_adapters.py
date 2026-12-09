@@ -16,6 +16,36 @@ def event(kind='user_im_message_receive_at', **body):
 
 
 class EventTests(unittest.TestCase):
+    def test_all_private_mode_uses_one_targetless_subscription(self):
+        specs=consume_specs({'listen_at':True,'private_mode':'all','contacts':[{'user_id':'42','name':'旧联系人'}]})
+        self.assertEqual(len(specs),2)
+        self.assertIn('user_im_message_receive_o2o_all',specs[1][1])
+        self.assertNotIn('--user',specs[1][1])
+        self.assertIn('--flatten',specs[1][1])
+
+    def test_private_off_creates_no_private_subscription(self):
+        specs=consume_specs({'listen_at':True,'private_mode':'off','contacts':[{'user_id':'42','name':'旧联系人'}]})
+        self.assertEqual(len(specs),1)
+
+    def test_all_private_raw_and_flat_event_have_same_target_and_key(self):
+        raw=parse_event(event('user_im_message_receive_o2o_all'))
+        flat=parse_event(dict(type='user_im_message_receive_o2o_all',message_id='msg1',
+                              conversation_id='cid1',sender='同事',sender_open_dingtalk_id='sender1',
+                              content='Crushie 故事会话隐藏',event_id='evt1'))
+        self.assertIsNotNone(raw)
+        self.assertEqual(raw,flat)
+        self.assertEqual(flat['target'],'sender1')
+        self.assertEqual(flat['kind'],'private')
+
+    def test_flat_group_uses_conversation_not_sender(self):
+        msg=parse_event(dict(type='user_im_message_receive_at',message_id='msg1',
+                             conversation_id='cid1',sender='同事',sender_open_dingtalk_id='sender1',content='问题'))
+        self.assertEqual(msg['kind'],'group')
+        self.assertEqual(msg['target'],'cid1')
+
+    def test_all_group_messages_are_not_accidentally_enabled(self):
+        self.assertIsNone(parse_event(event('user_im_message_receive_group_all')))
+
     def test_stream_process_is_received_and_stopped_gracefully(self):
         import sys
         import threading
@@ -67,6 +97,36 @@ class EventTests(unittest.TestCase):
         self.assertEqual(args[args.index('--text')+1], task['draft'])
         self.assertIn('--open-dingtalk-id', args)
         self.assertEqual(args[args.index('--uuid')+1], 'stable')
+
+    def test_send_requires_delivery_receipt_and_matching_key(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from assistant_app.dingtalk import send_message
+        task = dict(kind='private', target='sender1', draft='回复', send_uuid='stable', profile='')
+        receipt = dict(deliveryStatus='delivered', openMessageId='message1', idempotencyKey='stable')
+        for payload, valid in [(receipt, True), ({'ok': True, 'outcome': 'success', 'data': receipt}, True),
+                               ({'ok': False, 'outcome': 'failure', 'data': receipt}, False),
+                               ({'success': True}, False),
+                               (dict(receipt, deliveryStatus='unknown'), False),
+                               (dict(receipt, idempotencyKey='other'), False)]:
+            with self.subTest(payload=payload), patch('assistant_app.dingtalk.subprocess.run',
+                    return_value=SimpleNamespace(returncode=0, stdout=json.dumps(payload))):
+                if valid:
+                    self.assertTrue(json.loads(send_message(task))['success'])
+                else:
+                    with self.assertRaises(RuntimeError):
+                        send_message(task)
+        args = send_args(task, '')
+        self.assertIn('+messages-send', args)
+        self.assertIn('--wait-delivery', args)
+
+    def test_failed_subscription_stops_before_ready(self):
+        import sys
+        listener = Listener('failed', [sys.executable, '-c', 'raise SystemExit(5)'], lambda _: None)
+        listener.start()
+        listener.thread.join(3)
+        self.assertFalse(listener.thread.is_alive())
+        self.assertEqual(listener.state, 'error')
 
     def test_at_listener_and_each_configured_contact(self):
         specs = consume_specs({'listen_at': True, 'contacts': [{'user_id': '42', 'name': '同事'}], 'profile': ''})

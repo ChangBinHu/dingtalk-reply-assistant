@@ -50,7 +50,8 @@ class Service:
                     self.retry_timer = None
                 for listener in self.listeners:
                     listener.stop()
-                if any(x.thread and x.thread.is_alive() or x.state == 'error' for x in self.listeners):
+                if any((x.thread and x.thread.is_alive()) or
+                       (getattr(x, 'process', None) is not None and x.process.poll() is None) for x in self.listeners):
                     self.connection_error = '旧监听器尚未退出，请检查后重启服务，避免重复订阅'
                     return
                 self.listeners = []
@@ -129,7 +130,7 @@ class Service:
     def status(self):
         return {'identity': self.identity, 'connection_error': self.connection_error,
                 'listeners': [x.status() for x in self.listeners],
-                'private_coverage': '当前仅支持配置联系人；尚不支持任何人私聊。未配置联系人时不会监听私聊。',
+                'private_coverage': {'all': '所有人私聊，无需配置联系人', 'contacts': '仅配置的联系人', 'off': '私聊监听已关闭'}[self.config.get()['private_mode']],
                 'model_note': '问题及选中的代码片段会发送给 Codex 模型服务进行分析。'}
 
     def stop(self):

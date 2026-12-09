@@ -51,6 +51,16 @@ def main():
                 assert sent[0]['target']=='fake-group'
                 assert sent[0]['draft']=='这是一条由用户修改并审核的回复。'
                 assert page.locator('#detail script').count()==0
+                page.locator('#nav-settings').click()
+                page.locator('#private-mode').select_option('all')
+                expect(page.locator('#contacts-card')).to_be_hidden()
+                page.locator('#save-settings').click()
+                expect(page.locator('#save-settings')).to_be_enabled()
+                assert service.config.get()['private_mode']=='all'
+                page.locator('#private-mode').select_option('contacts')
+                expect(page.locator('#contacts-card')).to_be_visible()
+                page.locator('#private-mode').select_option('off')
+                expect(page.locator('#contacts-card')).to_be_hidden()
                 assert not errors, errors
                 print('PASS: edit, save, exact preview, cancel without send, explicit confirm, exact target, XSS text, no JS errors')
                 browser.close()

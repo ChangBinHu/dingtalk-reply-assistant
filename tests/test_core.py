@@ -87,9 +87,13 @@ class StoreTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
-    def test_unknown_private_message_coverage_is_not_silently_enabled(self):
-        with self.assertRaises(ValueError):
-            validate_config({'projects': [], 'contacts': [], 'private_mode': 'all'})
+    def test_private_modes_accept_all_contacts_and_off_but_not_unknown(self):
+        with tempfile.TemporaryDirectory() as root:
+            project=dict(id='x',name='项目',path=root,description='',keywords=[])
+            for mode in ('all','contacts','off'):
+                self.assertEqual(validate_config(dict(projects=[project],contacts=[],private_mode=mode))['private_mode'],mode)
+            with self.assertRaises(ValueError):
+                validate_config(dict(projects=[project],contacts=[],private_mode='unknown'))
 
     def test_paths_must_exist_and_project_ids_are_unique(self):
         with tempfile.TemporaryDirectory() as root:

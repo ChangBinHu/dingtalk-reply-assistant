@@ -24,8 +24,8 @@ def validate_config(value):
         raise ValueError('未知配置字段: '+', '.join(sorted(unknown)))
     cfg = copy.deepcopy(DEFAULT)
     cfg.update(value)
-    if cfg['private_mode'] != 'contacts':
-        raise ValueError('当前 dws 仅支持指定联系人私聊，不能开启所有人私聊监听')
+    if cfg['private_mode'] not in ('all', 'contacts', 'off'):
+        raise ValueError('私聊模式必须为 all、contacts 或 off')
     for field in ('profile', 'model'):
         if not isinstance(cfg[field], str) or len(cfg[field]) > 200 or '\x00' in cfg[field]:
             raise ValueError(f'{field} 格式不正确')

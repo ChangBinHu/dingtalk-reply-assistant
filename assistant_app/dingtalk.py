@@ -7,11 +7,12 @@ import time
 
 AT = 'user_im_message_receive_at'
 PRIVATE = 'user_im_message_receive_o2o'
+PRIVATE_ALL = 'user_im_message_receive_o2o_all'
 
 
 def parse_event(raw):
     kind = raw.get('event_type', raw.get('type', ''))
-    if kind not in (AT, PRIVATE):
+    if kind not in (AT, PRIVATE, PRIVATE_ALL):
         return None
     data = raw.get('data', {})
     if isinstance(data, str):
@@ -20,7 +21,14 @@ def parse_event(raw):
         raise ValueError('消息 data 不是对象')
     if data.get('subject', {}).get('isSelfLoop'):
         return None
+    if raw.get('projection_error'):
+        raise ValueError('事件投影失败，未建立回复任务')
     body = data.get('payload', {}).get('body', {})
+    if 'data' not in raw:
+        body = dict(openConversationId=raw.get('conversation_id'),
+                    senderOpenDingTalkId=raw.get('sender_open_dingtalk_id'),
+                    openMessageId=raw.get('message_id'), sender=raw.get('sender'),
+                    content=raw.get('content'))
     target = body.get('openConversationId') if kind == AT else body.get('senderOpenDingTalkId')
     message_id = body.get('openMessageId') or raw.get('event_id') or raw.get('id')
     if not isinstance(target, str) or not target or not isinstance(message_id, str) or not message_id:
@@ -52,9 +60,13 @@ def consume_specs(config):
     specs = []
     base = prefix(config.get('profile', '')) + ['event', 'consume']
     if config.get('listen_at', True):
-        specs.append(('全部群 @我', base+[AT, '--format', 'ndjson']))
-    for contact in config.get('contacts', []):
-        specs.append((f"私聊 · {contact['name']}", base+[PRIVATE, '--user', contact['user_id'], '--format', 'ndjson']))
+        specs.append(('全部群 @我', base+[AT, '--flatten', '--format', 'ndjson']))
+    mode = config.get('private_mode', 'contacts')
+    if mode == 'all':
+        specs.append(('所有人私聊', base+[PRIVATE_ALL, '--flatten', '--format', 'ndjson']))
+    elif mode == 'contacts':
+        for contact in config.get('contacts', []):
+            specs.append((f"私聊 · {contact['name']}", base+[PRIVATE, '--user', contact['user_id'], '--flatten', '--format', 'ndjson']))
     return specs
 
 
@@ -62,7 +74,7 @@ def send_args(task, profile):
     if task['kind'] not in ('group', 'private'):
         raise ValueError('未知目标类型')
     flag = '--group' if task['kind'] == 'group' else '--open-dingtalk-id'
-    return prefix(profile)+['chat', 'message', 'send', flag, task['target'],
+    return prefix(profile)+['chat', '+messages-send', '--as', 'user', '--yes', '--wait-delivery', flag, task['target'],
                             '--text', task['draft'], '--uuid', task['send_uuid'], '--format', 'json']
 
 
@@ -71,8 +83,14 @@ def send_message(task):
     if result.returncode:
         raise RuntimeError('钉钉发送命令失败，请在钉钉核实是否送达')
     data = json.loads(result.stdout)
-    if data.get('success') is not True:
-        raise RuntimeError('钉钉没有返回明确成功结果')
+    receipt = data.get('data', data)
+    if (data.get('success') is False or data.get('ok') is False
+            or data.get('outcome', 'success') != 'success'
+            or not isinstance(receipt, dict)
+            or receipt.get('deliveryStatus') != 'delivered'
+            or not receipt.get('openMessageId')
+            or receipt.get('idempotencyKey') != task['send_uuid']):
+        raise RuntimeError('钉钉没有返回明确送达回执')
     return json.dumps({'success': True, 'confirmed_at': time.time()}, ensure_ascii=False)
 
 
@@ -115,6 +133,8 @@ class Listener:
         while not self.stop_event.is_set():
             proc = None
             unclosed = False
+            ready = threading.Event()
+            status_thread = None
             try:
                 self.state = 'connecting'
                 proc = subprocess.Popen(self.args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -159,12 +179,13 @@ class Listener:
                         self.error = '旧订阅进程未退出，已停止重连，请手动检查 dws event status'
                         unclosed = True
                     if not unclosed:
-                        status_thread.join(timeout=2)
+                        if status_thread:
+                            status_thread.join(timeout=2)
                         proc.stdout.close()
                         proc.stderr.close()
                 if not unclosed:
                     self.process = None
-            if unclosed:
+            if (unclosed or not ready.is_set()) and not self.stop_event.is_set():
                 self.state = 'error'
                 return
             self.state = 'reconnecting'

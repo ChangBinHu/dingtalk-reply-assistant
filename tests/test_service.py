@@ -60,6 +60,24 @@ class ServiceTests(unittest.TestCase):
                 finally:
                     service.stop()
 
+    def test_manual_reconnect_after_failed_subscription(self):
+        from unittest.mock import patch
+        from assistant_app.dingtalk import Listener
+        import sys
+        with tempfile.TemporaryDirectory() as temp:
+            service = Service(Path(temp))
+            failed = Listener('failed', [sys.executable, '-c', 'raise SystemExit(5)'], lambda _: None)
+            failed.start()
+            failed.thread.join(3)
+            service.listeners = [failed]
+            service.listen_enabled = True
+            with patch('assistant_app.service.identity', return_value={'corp_id': 'test'}) as check, patch('assistant_app.service.consume_specs', return_value=[]):
+                service.restart_listeners()
+                service.manager.join(3)
+                self.assertEqual(check.call_count, 1)
+                self.assertEqual(service.connection_error, '')
+            service.stop()
+
     def test_stop_cancels_inflight_analysis(self):
         import threading
         class SlowAnalysis:

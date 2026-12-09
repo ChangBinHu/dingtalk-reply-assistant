@@ -25,7 +25,8 @@ function renderStatus() {
   const errors = status.listeners.filter(x=>x.error).map(x=>x.error);
   const connecting = status.listeners.some(x=>x.state!=='listening');
   const at=status.listeners.find(x=>x.name==='全部群 @我');
-  $('coverage').textContent='群 @我：'+(at?.state==='listening'?'监听中':state.config.listen_at?'等待连接':'已关闭')+' · 私聊：'+(state.config.contacts.length?'已配置 '+state.config.contacts.length+' 位联系人':'未配置')+'（当前不支持全量私聊）';
+  const priv=status.listeners.filter(x=>x.name!=='全部群 @我');
+  $('coverage').textContent='群 @我：'+(at?.state==='listening'?'监听中':state.config.listen_at?'等待连接':'已关闭')+' · 私聊：'+({all:'任何人',contacts:'指定联系人',off:'已关闭'}[state.config.private_mode])+(state.config.private_mode==='off'?'':priv.length&&priv.every(x=>x.state==='listening')?'（监听中）':'（未就绪）');
   const banner = status.connection_error || errors[0] || (connecting ? '正在连接钉钉消息流，请稍候…' : '');
   $('connection-banner').textContent = banner; $('connection-banner').hidden = !banner;
   $('listeners').replaceChildren(...status.listeners.map(item => {
@@ -109,7 +110,7 @@ function projectCard(project) {
 }
 function contactRow(contact) {const row=el('div','contact-row');for(const [key,title] of [['name','联系人名称'],['user_id','钉钉 userId']]){const [wrap,input]=field(title,contact[key]);input.dataset.key=key;row.append(wrap);}const remove=el('button','danger','移除');remove.onclick=()=>{row.remove();$('no-contacts').hidden=!!$('contacts').children.length;};row.append(remove);return row;}
 function renderSettings() {
-  const c=state.config;$('listen-at').checked=c.listen_at;$('notifications').checked=c.notifications;$('profile').value=c.profile;$('model').value=c.model;
+  const c=state.config;$('private-mode').value=c.private_mode;$('contacts-card').hidden=c.private_mode!=='contacts';$('listen-at').checked=c.listen_at;$('notifications').checked=c.notifications;$('profile').value=c.profile;$('model').value=c.model;
   $('projects').replaceChildren(...c.projects.map(projectCard));$('contacts').replaceChildren(...c.contacts.map(contactRow));$('no-contacts').hidden=!!c.contacts.length;renderStatus();
 }
 async function refresh() {
@@ -127,11 +128,12 @@ $('sample-form').onsubmit=async event=>{event.preventDefault();const button=even
 $('send-cancel').onclick=()=>$('send-dialog').close();
 $('send-confirm').onclick=action(async()=>{if(!prepared)return;current=await api('/api/tasks/'+prepared.id+'/send',{version:prepared.version,confirmed:true});prepared=null;$('send-dialog').close();renderDetail();await refresh();toast(current.status==='sent'?'回复已发送':'发送结果需到钉钉核实，请勿重复发送');});
 $('add-project').onclick=()=>$('projects').append(projectCard({id:'project_'+Date.now(),keywords:[]}));
+$('private-mode').onchange=()=>{$('contacts-card').hidden=$('private-mode').value!=='contacts';};
 $('add-contact').onclick=()=>{$('contacts').append(contactRow({}));$('no-contacts').hidden=true;};
 $('save-settings').onclick=action(async()=>{
   const projects=[...$('projects').children].map(card=>{const p={id:card.dataset.id};for(const input of card.querySelectorAll('[data-key]'))p[input.dataset.key]=input.dataset.key==='keywords'?input.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean):input.value.trim();return p;});
   const contacts=[...$('contacts').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(input=>[input.dataset.key,input.value.trim()])));
-  state.config=await api('/api/config',{projects,contacts,private_mode:'contacts',profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked});toast('配置已保存，正在重新连接');
+  state.config=await api('/api/config',{projects,contacts,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked});toast('配置已保存，正在重新连接');
 });
 $('reconnect').onclick=action(async()=>{await api('/api/reconnect',{});toast('正在重新连接钉钉');});
 refresh().catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);
