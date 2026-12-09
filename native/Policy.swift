@@ -45,3 +45,8 @@ func suggestionFrame(editor: CGRect, window: CGRect, screen: CGRect, size: CGSiz
         screen.contains($0) && !$0.intersects(window)
     }
 }
+
+func allowedForeground(_ current: String?, ownBundle: String?, hasPanel: Bool) -> Bool {
+    guard let current=current else {return false}
+    return current == "com.alibaba.DingTalkMac" || (hasPanel && ownBundle != nil && current == ownBundle)
+}

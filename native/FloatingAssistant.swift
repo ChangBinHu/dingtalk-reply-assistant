@@ -160,9 +160,13 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         status=reason;statusItem.button?.toolTip=reason;panel.orderOut(nil)
         snapshot=nil;task=nil;confirm.state = .off;adopt.isEnabled=false;report()
     }
+    func foregroundAllowed() -> Bool {
+        allowedForeground(NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                          ownBundle:Bundle.main.bundleIdentifier, hasPanel:panel.isVisible && snapshot != nil)
+    }
     func tick() {
         guard AXIsProcessTrusted() else {clear("需要辅助功能权限：点击菜单中的授权辅助功能");return}
-        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == dingBundle else {clear("切到钉钉聊天窗口后显示建议");return}
+        guard foregroundAllowed() else {clear("切到钉钉聊天窗口后显示建议");return}
         guard let chat=currentChat() else {clear("未识别到支持的聊天标题和输入框");return}
         guard chat.input.isEmpty else {clear("输入框已有文字，保留原内容，不覆盖");return}
         if preview {
@@ -180,7 +184,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             guard let self=self else{return}
             guard let data=data, let tasks=try? JSONDecoder().decode([ReplyTask].self,from:data),
                   let latest=currentChat(),latest.same(as:chat),latest.input.isEmpty,
-                  NSWorkspace.shared.frontmostApplication?.bundleIdentifier == dingBundle else {
+                  self.foregroundAllowed() else {
                 self.busy=false;self.clear("无法获取草稿或当前会话已变化");return
             }
             let matches=candidates(tasks,title:chat.title,visible:chat.messages).filter { !self.adopted.contains($0.id+":"+String($0.version)) }
@@ -191,7 +195,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                       full.status == "review",full.version == selected.version,
                       let draft=full.draft,!draft.isEmpty,
                       let now=currentChat(),now.same(as:chat),now.input.isEmpty,
-                      NSWorkspace.shared.frontmostApplication?.bundleIdentifier == dingBundle else {self.clear("草稿或当前会话已变化，重新匹配中");return}
+                      self.foregroundAllowed() else {self.clear("草稿或当前会话已变化，重新匹配中");return}
                 if self.task?.id != full.id || self.task?.version != full.version || self.snapshot?.same(as:now) != true {self.confirm.state = .off}
                 self.task=full;self.snapshot=now
                 self.heading.stringValue="建议回复 · \(now.title) · 仅你可见，尚未发送"
@@ -229,7 +233,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                   let now=currentChat(),let draft=fresh.draft,!draft.isEmpty,
                   mayAdopt(sameConversation:now.same(as:before),sameEditor:CFEqual(now.editor,before.editor),
                            empty:now.input.isEmpty,confirmed:true,
-                           frontmost:NSWorkspace.shared.frontmostApplication?.bundleIdentifier == dingBundle,
+                           frontmost:self.foregroundAllowed(),
                            versionMatches:fresh.id == expected.id && fresh.version == expected.version && fresh.status == "review" && fresh.draft == expected.draft),
                   candidates([fresh],title:now.title,visible:now.messages).count == 1 else {
                 self?.clear("采纳已取消：会话、输入内容或草稿发生变化");return

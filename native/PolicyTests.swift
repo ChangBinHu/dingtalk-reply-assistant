@@ -21,6 +21,11 @@ import CoreGraphics
         var flags = Array(repeating:true,count:6); flags[n] = false
         assert(!mayAdopt(sameConversation:flags[0],sameEditor:flags[1],empty:flags[2],confirmed:flags[3],frontmost:flags[4],versionMatches:flags[5]))
     }
+    assert(allowedForeground("com.alibaba.DingTalkMac", ownBundle:"local.dingcode.floating", hasPanel:false))
+    assert(allowedForeground("local.dingcode.floating", ownBundle:"local.dingcode.floating", hasPanel:true))
+    assert(!allowedForeground("local.dingcode.floating", ownBundle:"local.dingcode.floating", hasPanel:false))
+    assert(!allowedForeground("com.other.app", ownBundle:"local.dingcode.floating", hasPanel:true))
+    assert(!allowedForeground(nil, ownBundle:nil, hasPanel:true))
     let screen=CGRect(x:-1500,y:-300,width:1500,height:1000)
     let window=CGRect(x:-1450,y:-250,width:900,height:900)
     let editor=CGRect(x:-1000,y:-200,width:400,height:150)
