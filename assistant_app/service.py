@@ -144,6 +144,7 @@ class Service:
             detail = ' '.join(detail.split())
             result['items'].append(dict(id=task['id'], version=task['version'], sender=task['sender'],
                                        kind=task['kind'], phase=phases[status], status=status,
+                                       text=task['text'], target=task['target'], profile=task['profile'],
                                        detail=detail[:120]+('…' if len(detail)>120 else '')))
         return result
 

@@ -85,3 +85,30 @@ func shouldHideForTyping(focusedEditor: Bool, characters: String?, commandOrCont
         !CharacterSet.controlCharacters.contains($0) && !(0xF700...0xF8FF).contains($0.value)
     }
 }
+
+// A foreground observation must remain stable; switching away resets the dwell.
+struct ViewedReminderTracker {
+    private var context=""
+    private var since: [String:Double]=[:]
+    private var lastObservation: Double?
+    mutating func observe(keys: Set<String>, context: String, now: Double) -> Set<String> {
+        if self.context != context || lastObservation.map({now-$0>3}) == true {since.removeAll();self.context=context}
+        lastObservation=now
+        since=since.filter {keys.contains($0.key)}
+        for key in keys where since[key] == nil {since[key]=now}
+        return Set(keys.filter {now-(since[$0] ?? now)>=2})
+    }
+}
+func reminderMessageVisible(kind: String, sender: String, text: String, title: String,
+                            isGroup: Bool, visible: [String]) -> Bool {
+    guard !text.isEmpty else {return false}
+    if kind == "private" {return !isGroup && sender == title && visible.contains(text)}
+    guard kind == "group",isGroup else {return false}
+    // AX represents @all as an attachment. Do not fuzzy-match other mentions.
+    func normalize(_ value: String) -> String {
+        value.replacingOccurrences(of:"@所有人",with:"").replacingOccurrences(of:"[未知]",with:"")
+            .filter {!$0.isWhitespace}
+    }
+    let body=normalize(text)
+    return body.count>=12 && visible.contains {normalize($0)==body}
+}

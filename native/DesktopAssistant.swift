@@ -14,6 +14,9 @@ private struct ActivityItem: Decodable {
     let phase: String
     let status: String
     let detail: String
+    let text: String
+    let target: String
+    let profile: String
 }
 
 // Original vector mascot: no remote assets or additional permissions.
@@ -74,6 +77,8 @@ final class DesktopAssistant: NSObject {
     private var timer: Timer?
     private var busy=false
     private var navigating=false
+    private var viewedTracker=ViewedReminderTracker()
+    private var restorePauseUntil: Double=0
     private var signature=Data()
     private var feed: ActivityFeed?
     private var listScroll: NSScrollView?
@@ -104,15 +109,37 @@ final class DesktopAssistant: NSObject {
                 guard let self=self else {return};self.busy=false
                 guard (response as? HTTPURLResponse)?.statusCode == 200,
                       let data=data,data.count<10_000_000,let next=try? JSONDecoder().decode(ActivityFeed.self,from:data) else {
-                    self.panel.orderOut(nil);self.signature=Data();return
+                    self.panel.orderOut(nil);self.signature=Data();self.viewedTracker=ViewedReminderTracker();return
                 }
                 self.feed=next
-                guard next.enabled else {self.panel.orderOut(nil);self.signature=Data();return}
-                if data != self.signature || !self.panel.isVisible {
+                guard next.enabled else {self.panel.orderOut(nil);self.signature=Data();self.viewedTracker=ViewedReminderTracker();return}
+                let readChanged=self.observeViewed(next)
+                if data != self.signature || !self.panel.isVisible || readChanged {
                     self.signature=data;self.render(next)
                 }
             }
         }.resume()
+    }
+    private func observeViewed(_ next: ActivityFeed) -> Bool {
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now>=restorePauseUntil,NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.alibaba.DingTalkMac",
+              let chat=currentChat() else {
+            _=viewedTracker.observe(keys:[],context:"",now:now);return false
+        }
+        let matching=next.items.filter {item in
+            hiddenVersions[item.id] != item.version &&
+            reminderMessageVisible(kind:item.kind,sender:item.sender,text:item.text,title:chat.title,
+                isGroup:chat.fingerprint.contains("归属于"),visible:chat.viewedMessages)
+        }
+        // Identical text across different accounts/conversations is ambiguous.
+        guard Set(matching.map {$0.profile+":"+$0.target}).count == 1 else {
+            _=viewedTracker.observe(keys:[],context:chat.fingerprint,now:now);return false
+        }
+        let ready=viewedTracker.observe(keys:Set(matching.map {$0.id+":"+String($0.version)}),context:chat.fingerprint,now:now)
+        guard !ready.isEmpty else {return false}
+        for item in matching where ready.contains(item.id+":"+String(item.version)) {hiddenVersions[item.id]=item.version}
+        UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
+        return true
     }
     private func label(_ text: String, size: CGFloat, color: NSColor, frame: NSRect) -> NSView {
         let label=NSTextField(wrappingLabelWithString:text)
@@ -150,10 +177,15 @@ final class DesktopAssistant: NSObject {
             avatar.working=next.items.contains{$0.status == "analyzing"};root.addSubview(avatar)
         }
         let top=card.bounds.height
-        card.addSubview(label("钉答 · \(next.total) 条待处理",size:14,color:.labelColor,frame:NSRect(x:16,y:top-38,width:205,height:24)))
+        card.addSubview(label("钉答 · \(items.count) 条提醒",size:14,color:.labelColor,frame:NSRect(x:16,y:top-38,width:155,height:24)))
         let toggle=NSButton(title:collapsed ? "展开" : "收起",target:self,action:#selector(toggle))
         toggle.bezelStyle = .inline;toggle.frame=NSRect(x:278,y:top-36,width:56,height:22)
         card.addSubview(toggle)
+        if !items.isEmpty {
+            let clear=NSButton(title:"清空",target:self,action:#selector(clearReminders))
+            clear.bezelStyle = .inline;clear.frame=NSRect(x:174,y:top-36,width:48,height:22)
+            clear.toolTip="收起当前全部提醒，保留后台任务和草稿";card.addSubview(clear)
+        }
         if hiddenCount>0 {
             let restore=NSButton(title:"恢复",target:self,action:#selector(restoreReminders))
             restore.bezelStyle = .inline;restore.frame=NSRect(x:224,y:top-36,width:48,height:22)
@@ -214,7 +246,15 @@ final class DesktopAssistant: NSObject {
         UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
         render(feed)
     }
+    @objc private func clearReminders() {
+        guard let feed=feed else {return}
+        for item in feed.items {hiddenVersions[item.id]=item.version}
+        UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
+        render(feed)
+    }
     @objc private func restoreReminders() {
+        restorePauseUntil=ProcessInfo.processInfo.systemUptime+30
+        viewedTracker=ViewedReminderTracker()
         hiddenVersions.removeAll();UserDefaults.standard.removeObject(forKey:"hiddenActivityVersions")
         if let feed=feed {render(feed)}
     }

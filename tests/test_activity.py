@@ -18,7 +18,8 @@ class ActivityTests(unittest.TestCase):
             self.assertEqual(len(result['items']),5)
             self.assertTrue(all(len(x['detail'])<=121 for x in result['items']))
             self.assertEqual({x['phase'] for x in result['items']},{'发现待处理消息','处理中','待确认','需要介入'})
-            self.assertNotIn('target',result['items'][0])
+            self.assertEqual(result['items'][0]['target'],'cid')
+            self.assertEqual(result['items'][0]['text'],'问题')
 
     def test_message_progress_updates_same_task_without_sending(self):
         with tempfile.TemporaryDirectory() as tmp:

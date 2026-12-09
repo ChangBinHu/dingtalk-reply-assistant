@@ -40,6 +40,7 @@ struct ChatSnapshot {
     let rect: CGRect
     let input: String
     let messages: [String]
+    let viewedMessages: [String]
     func same(as other: ChatSnapshot) -> Bool {
         fingerprint == other.fingerprint && CFEqual(window, other.window) && CFEqual(editor, other.editor)
     }
@@ -62,17 +63,30 @@ func currentChat() -> ChatSnapshot? {
     guard titles.count == 1, identities.count == 1 else { return nil }
     let title = string(titles[0],kAXValueAttribute), identity = string(identities[0],kAXValueAttribute)
     guard !title.isEmpty, !identity.isEmpty else { return nil }
-    var editors: [AXUIElement] = [], messages: [String] = []; budget = 1800
+    var editors: [AXUIElement] = [], messages: [String] = [], viewedMessages: [String] = []; budget = 1800
     walk(splits[0],budget:&budget) { node in
         guard string(node,kAXRoleAttribute) == "AXTextArea" else { return }
         var writable: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(node,kAXValueAttribute as CFString,&writable) == .success else { return }
         if writable.boolValue { editors.append(node) }
-        else if let value = attribute(node,kAXValueAttribute) as? String { messages.append(value) }
+        else if let value = attribute(node,kAXValueAttribute) as? String {
+            messages.append(value)
+            if let messageRect=frame(node) {
+                var parent=elementAttribute(node,kAXParentAttribute)
+                for _ in 0..<12 {
+                    guard let p=parent else {break}
+                    if string(p,kAXRoleAttribute) == "AXScrollArea" {
+                        if let viewport=frame(p),viewport.contains(messageRect),messageRect.height>0 {viewedMessages.append(value)}
+                        break
+                    }
+                    parent=elementAttribute(p,kAXParentAttribute)
+                }
+            }
+        }
     }
     guard editors.count == 1, let rect = frame(editors[0]),
           let input = attribute(editors[0],kAXValueAttribute) as? String else { return nil }
-    return ChatSnapshot(title:title,fingerprint:title+"\n"+identity,editor:editors[0],window:window,rect:rect,input:input,messages:messages)
+    return ChatSnapshot(title:title,fingerprint:title+"\n"+identity,editor:editors[0],window:window,rect:rect,input:input,messages:messages,viewedMessages:viewedMessages)
 }
 
 class SuggestionPanel: NSPanel {
@@ -415,7 +429,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             let chat=currentChat()
             let result:[String:Any] = ["trusted":AXIsProcessTrusted(),"chatRecognized":chat != nil,
                 "title":chat?.title ?? "","editorEmpty":chat?.input.isEmpty ?? false,
-                "editorWritable":chat != nil,"visibleMessageCount":chat?.messages.count ?? 0,
+                "editorWritable":chat != nil,"visibleMessageCount":chat?.messages.count ?? 0,"fullyVisibleMessageCount":chat?.viewedMessages.count ?? 0,"groupChat":chat?.fingerprint.contains("归属于") ?? false,
                 "stablePublicConversationID":false]
             if let data=try? JSONSerialization.data(withJSONObject:result,options:[.sortedKeys]),let text=String(data:data,encoding:.utf8){print(text)}
             return
