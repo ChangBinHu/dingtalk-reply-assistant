@@ -17,7 +17,7 @@ function setView(next) {
   $('nav-inbox').classList.toggle('active',next==='inbox'); $('nav-settings').classList.toggle('active',next==='settings');
   $('page-title').textContent = next==='inbox' ? '回复审核' : '项目与监听';
   $('page-subtitle').textContent = next==='inbox' ? '让代码提供依据，让你掌握最后一句话。' : '把消息与本地项目连接起来。';
-  if(next==='settings') {renderSettings();renderMemory().catch(e=>toast(e.message));}
+  if(next==='settings') {renderSetup().catch(e=>toast(e.message));renderSettings();renderMemory().catch(e=>toast(e.message));}
 }
 function renderStatus() {
   const status = state.status, identity = status.identity;
@@ -157,9 +157,24 @@ window.addEventListener('hashchange',()=>{
 });
 async function renderSetup() {
   const setup=await api('/api/setup');
-  $('setup-guide').hidden=setup.dependencies_ready && state.config.projects.length>0 && location.hash!=='#setup';
-  $('setup-dependencies').textContent=setup.dependencies.map(x=>x.name+'：'+(x.installed?'已找到命令':'未安装或不在常用目录')).join(' · ');
+  renderAuth(setup.auth);
+  $('setup-guide').hidden=view!=='settings' && setup.dependencies_ready && state.config.projects.length>0 && location.hash!=='#setup';
+  $('setup-dependencies').textContent=setup.dependencies.map(x=>x.name+'：'+(x.installed?(x.bundled?'已内置':'已找到命令'):'未安装或安装包不完整')).join(' · ');
 }
+function renderAuth(auth) {
+  $('dws-auth-status').textContent=auth.message+(auth.account.user_name?' 当前账号：'+auth.account.user_name+' · '+(auth.account.corp_name||''): '');
+  $('dws-login').disabled=auth.status==='pending';$('dws-check').disabled=auth.status==='pending';
+  $('dws-login').textContent=auth.status==='pending'?'等待授权…':auth.status==='authenticated'?'重新登录钉钉':auth.status==='unchecked'?'登录钉钉':'重新登录 / 重试';
+  $('dws-listener-status').textContent=state.status.connection_error?'监听尚未就绪：'+state.status.connection_error:'账号授权和监听状态独立；请在项目与监听中保存范围，并查看连接状态。';
+  clearTimeout(renderAuth.timer);
+  if(auth.status==='pending')renderAuth.timer=setTimeout(()=>renderSetup().catch(e=>toast(e.message)),1500);
+}
+async function startDwsAuth(actionName) {
+  try {renderAuth(await api('/api/auth',{action:actionName}));}
+  catch(e) {toast(e.message);await renderSetup();}
+}
+$('dws-login').onclick=()=>startDwsAuth('login');
+$('dws-check').onclick=()=>startDwsAuth('check');
 $('setup-refresh').onclick=action(renderSetup);
 $('setup-settings').onclick=()=>setView('settings');
 refresh().then(async()=>{await renderSetup();if(location.hash!=='#setup')await openLinkedTask();else setView('settings');}).catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);

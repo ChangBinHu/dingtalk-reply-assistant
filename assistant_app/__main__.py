@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .server import make_server
 from .service import Service
+from .runtime import prepare_dws
 
 
 def main():
@@ -22,6 +23,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         parser.exit(1, '已有实例运行，请打开审核页面或先停止旧实例。\n')
+    prepare_dws(args.state_dir)
     service = Service(args.state_dir)
     server = make_server(service, args.port)
     service.start(listen=not args.no_listen)

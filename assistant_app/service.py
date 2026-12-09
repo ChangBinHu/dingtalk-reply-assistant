@@ -10,6 +10,7 @@ from .memory import Memory, classify_reply
 from .dingtalk import own_open_id, recent_reply_messages, is_system_private
 
 from .analysis import Analyzer
+from .auth import DwsAuth
 from .config import Config
 from .dingtalk import Listener, consume_specs, identity, send_message, conversation_link
 from .store import Conflict, Store
@@ -43,6 +44,7 @@ class Service:
         self.listen_enabled = False
         self.retry_timer = None
         self.retry_delay = 2
+        self.auth = DwsAuth(self.restart_listeners)
 
     def start(self, listen=True):
         self.listen_enabled = listen
@@ -318,6 +320,7 @@ class Service:
                 'model_note': '问题及选中的代码片段会发送给 Codex 模型服务进行分析。'}
 
     def stop(self):
+        self.auth.close()
         self.stop_event.set()
         self.wake.set()
         if hasattr(self.analyzer, 'cancel'):

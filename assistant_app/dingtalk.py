@@ -4,6 +4,7 @@ import subprocess
 import threading
 import time
 from urllib.parse import urlencode
+from .runtime import dws_command
 
 
 AT = 'user_im_message_receive_at'
@@ -70,7 +71,7 @@ def parse_event(raw):
 
 
 def prefix(profile):
-    return ['dws'] + (['--profile', profile] if profile else [])
+    return [dws_command()] + (['--profile', profile] if profile else [])
 
 
 def consume_specs(config):

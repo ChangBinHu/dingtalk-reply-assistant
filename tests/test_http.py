@@ -37,6 +37,16 @@ class HttpTests(unittest.TestCase):
         return {'Content-Type': 'application/json', 'X-Assistant-Token': self.service.token,
                 'Origin': f'http://127.0.0.1:{self.port}'}
 
+    def test_login_requires_local_token_and_origin(self):
+        from unittest.mock import patch
+        with patch.object(self.service.auth, 'start', return_value={'status':'pending'}) as start:
+            self.assertEqual(self.request('POST','/api/auth',{'action':'login'},{'Content-Type':'application/json'})[0],403)
+            headers=self.headers();headers['Origin']='https://example.com'
+            self.assertEqual(self.request('POST','/api/auth',{'action':'login'},headers)[0],403)
+            start.assert_not_called()
+            self.assertEqual(self.request('POST','/api/auth',{'action':'login'},self.headers())[0],200)
+            start.assert_called_once_with('login',self.service.config.get()['profile'])
+
     def test_health_identifies_compatible_backend_without_private_state(self):
         code, data = self.request('GET', '/api/health')
         self.assertEqual(code, 200)

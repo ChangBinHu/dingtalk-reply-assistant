@@ -19,6 +19,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts.bundle_dws import bundle as bundle_dws
 WEB_FILES = ('index.html', 'app.js', 'style.css')
 MACH_MAGICS = {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe'}
 
@@ -72,6 +74,14 @@ def smoke_backend(binary, root):
             assert value['config']['projects']==[]
             assert not value['config']['listen_at'] and value['config']['private_mode']=='off'
             assert value['status']['listeners']==[]
+            with urllib.request.urlopen(base+'/api/setup') as response:
+                setup=json.load(response)
+            dws=next(x for x in setup['dependencies'] if x['name']=='dws')
+            assert dws['installed'] and dws['bundled']
+            assert setup['auth']['status']=='unchecked'
+            runtime_tools=list((state/'runtime/dws').glob('*/dws'))
+            assert len(runtime_tools)==1
+            run(runtime_tools[0],'--help',env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             for path in ('/', '/app.js', '/style.css'):
                 with urllib.request.urlopen(base+path) as response:
                     assert response.status==200 and len(response.read())>100
@@ -160,6 +170,7 @@ def build(args):
         shutil.copyfile(ROOT/'assets/AppIcon.icns',resources/'AppIcon.icns')
         shutil.copytree(temp/'frozen/DingCodeBackend',resources/'backend',symlinks=True)
         licenses(resources/'ThirdPartyNotices')
+        dws_metadata=bundle_dws(resources,arch)
         shutil.copyfile(ROOT/'docs/distribution.md',resources/'安装说明.md')
         binary=macos/'DingCodeFloating'
         run('swiftc','-O','-target',f'{arch}-apple-macosx{minimum}',
@@ -172,7 +183,7 @@ def build(args):
               'LSUIElement':True,'NSHighResolutionCapable':True,'LSMinimumSystemVersion':minimum}
         (contents/'Info.plist').write_bytes(plistlib.dumps(info))
         metadata=dict(version=args.version,architecture=arch,minimum_macos=minimum,channel=channel,
-                      python=platform.python_version(),pyinstaller=importlib.metadata.version('pyinstaller'))
+                      python=platform.python_version(),pyinstaller=importlib.metadata.version('pyinstaller'),dws=dws_metadata)
         (resources/'build.json').write_text(json.dumps(metadata,indent=2)+'\n')
         sign=['codesign','--force','--sign',args.identity if args.release else '-']
         sign+=['--timestamp','--options','runtime'] if args.release else ['--timestamp=none']
@@ -188,6 +199,7 @@ def build(args):
         run('lipo',binary,'-verify_arch',arch)
         run('lipo',backend,'-verify_arch',arch)
         smoke_backend(backend,temp)
+        run('codesign','--verify','--deep','--strict',app)
         harness=temp/'backend-tests'
         run('swiftc',ROOT/'native/BackendLauncher.swift',ROOT/'native/BackendLauncherTests.swift','-o',harness)
         run(harness,backend,temp/'lifecycle-state',str(free_port()),env=dict(os.environ,HOME=str(temp/'smoke-home')))

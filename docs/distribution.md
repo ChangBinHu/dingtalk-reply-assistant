@@ -10,10 +10,12 @@
 
 1. 打开 DMG，将 App 拖到 Applications，再从 Applications 启动。不要直接在只读磁盘映像中长期运行。
 2. 菜单栏出现“钉小助”，后台自动启动，首次打开配置页面；不需要 Python、源码或编译工具。
-3. 按引导安装 [DWS](https://open.dingtalk.com/dingtalk-dev/wiki)、[Codex CLI](https://github.com/openai/codex#installation-and-setup) 和 Git。CLI 需在 ~/.local/bin、/opt/homebrew/bin 或 /usr/local/bin 等常用位置。依赖检查只证明能找到命令，账号和权限由实际连接结果确认。
-4. 在终端运行 `dws auth login` 和 `codex login`，登录自己的账号。DWS 的企业数据访问可能需要管理员授权；私聊全量监听需要支持相应事件的 DWS 版本（至少 1.0.71）。
+3. 安装包已内置 DWS 1.0.71，无需单独安装 DWS。按引导安装 [Codex CLI](https://github.com/openai/codex#installation-and-setup) 和 Git。CLI 需在 ~/.local/bin、/opt/homebrew/bin 或 /usr/local/bin 等常用位置。依赖检查只证明能找到命令，账号和权限由实际连接结果确认。
+4. 在软件配置页点击“登录钉钉”，在官方浏览器页面完成授权；已有登录可点击“检查已有登录”。取消、超时或网络失败后可点击“重新登录 / 重试”，不用重装。企业权限不足仍需组织管理员处理。登录核验和监听就绪分别显示，不会自动开启监听。Codex 仍需运行 `codex login` 登录。
 5. 添加自己的本地代码目录，设置监听范围并保存。初始不带任何项目，不监听消息，不学习记忆。
 6. 从“钉小助 → 授权辅助功能”完成 macOS 授权。灰色建议只在匹配且空的输入框展示；第一次回车采纳填入，之后发送由你手动操作。
+
+DWS 使用固定版本官方归档与 SHA256 校验，Apache-2.0 许可及 NOTICE 随包附带；不会复制开发者的 DWS 账号或配置。首次启动将校验后的内置程序复制到用户数据目录 runtime/dws，供 DWS 释放运行文件，不改写 App 签名封装。DWS 登录状态由官方 CLI 保存在使用者目录中。安装包内 DWS 随钉小助升级，不调用全局 DWS 自动更新。
 
 ## 隐私与退出
 
@@ -29,7 +31,7 @@
 uv python install cpython-3.13.12-macos-aarch64-none --install-dir .build/python --no-bin
 .build/python/cpython-3.13.12-macos-aarch64-none/bin/python3 -m venv .build/package-arm64
 .build/package-arm64/bin/python -m pip install -r packaging/requirements.txt
-.build/package-arm64/bin/python scripts/package.py --version 0.3.0-preview.4
+.build/package-arm64/bin/python scripts/package.py --version 0.3.0-preview.7
 ```
 
 构建将冻结 Python 后台、收集 Web 资源和第三方许可、编译 Swift、签名测试包，执行全新状态目录的 HTTP/退出测试与原生后台生命周期测试，再创建 DMG 和 SHA256SUMS。输出 dist，不覆盖开发者正在使用的本机签名版本。

@@ -16,8 +16,8 @@
       <div class="panel-head"><h2>开始使用钉小助</h2><button id="setup-refresh" class="secondary small">重新检查</button></div>
       <p>这是你的私人工作空间。首次安装尚未开启消息监听，请按顺序完成配置。</p>
       <ol>
-        <li>安装 <a href="https://open.dingtalk.com/dingtalk-dev/wiki" target="_blank" rel="noreferrer">DWS</a> 与 <a href="https://github.com/openai/codex#installation-and-setup" target="_blank" rel="noreferrer">Codex CLI</a>，并安装 Git。<p id="setup-dependencies" class="muted"></p></li>
-        <li>在终端运行 <code>dws auth login</code>、<code>codex login</code>，使用你自己的账号完成登录和所需权限授权。检测到命令不代表账号或权限已就绪。</li>
+        <li>安装包已内置 DWS。另需安装 <a href="https://github.com/openai/codex#installation-and-setup" target="_blank" rel="noreferrer">Codex CLI</a>，并安装 Git。<p id="setup-dependencies" class="muted"></p></li>
+        <li>点击下方按钮，在钉钉官方页面登录授权。Codex 仍需在终端运行 <code>codex login</code>。<p><button id="dws-login" class="primary">登录钉钉</button> <button id="dws-check" class="secondary">检查已有登录</button></p><p id="dws-auth-status" role="status" aria-live="polite"></p><p id="dws-listener-status" class="muted"></p></li>
         <li>在“项目与监听”添加本地代码目录，选择消息范围并保存。问题和选中的代码片段会交给你的 Codex 模型服务。</li>
         <li>通过菜单栏“钉小助 → 授权辅助功能”开启权限，才能在钉钉输入框查看与采纳灰色建议。</li>
       </ol>
