@@ -95,6 +95,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     let suggestionDocument = SuggestionDocument()
     let expand = NSButton(title:"查看完整建议",target:nil,action:nil)
     var expanded = false
+    var validation: [String:Any] = [:]
     let adopt = NSButton(title:"采纳到输入框",target:nil,action:nil)
     var statusItem: NSStatusItem!
     var timer: Timer?
@@ -219,7 +220,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             repeatKey:event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
             eligible:eligible,pending:adoptionPending,plain:plain)
         enterGestures[key]=gesture
-        if decision == .adopt {accept()}
+        if decision == .adopt {validation["enterConsumed"]=true;adoptDraft(source:"enter")}
         if decision == .pass, type == .keyDown, let observed=NSEvent(cgEvent:event) {observeInteraction(observed)}
         return decision != .pass
     }
@@ -234,6 +235,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     func observeInteraction(_ event: NSEvent) {
         guard panel.isVisible, let chat=snapshot, foregroundAllowed() else {return}
         if event.type == .keyDown {
+            if expanded {validation["typingClosedExpanded"]=true}
             suppressedChat=chat.fingerprint
             clear("开始输入，已隐藏灰色建议；不会接管键盘")
         } else if event.type == .scrollWheel {
@@ -266,7 +268,13 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     @objc func togglePreview() {preview.toggle();suppressedChat=nil;clear("预览模式已切换");tick()}
     func report() {
         let directory=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/DingCodeAssistant")
-        let value:[String:Any] = ["status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","enterAdoptionAvailable":enterAvailable,"expanded":expanded,"preview":preview]
+        let scrollOffset=suggestionScroll.contentView.bounds.origin.y
+        let documentHeight=suggestionDocument.frame.height
+        let viewportHeight=suggestionScroll.contentView.bounds.height
+        if expanded && documentHeight > viewportHeight+1 && scrollOffset+viewportHeight >= documentHeight-2 {
+            validation["scrolledToBottom"]=true
+        }
+        let value:[String:Any] = ["scrollOffset":scrollOffset,"documentHeight":documentHeight,"viewportHeight":viewportHeight,"validation":validation,"status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","enterAdoptionAvailable":enterAvailable,"expanded":expanded,"preview":preview]
         if let data=try? JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]) {
             let path=directory.appendingPathComponent("floating-status.json")
             try? data.write(to:path,options:.atomic)
@@ -375,7 +383,8 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {completion(valid ? data:nil)}
         }.resume()
     }
-    @objc func accept() {
+    @objc func accept() {adoptDraft(source:"button")}
+    func adoptDraft(source: String) {
         guard !adoptionPending, !preview, adopt.isEnabled, let before=snapshot,let expected=task else {return}
         let approvedEpoch = epoch
         // The named button or consumed Enter confirms this draft and destination.
@@ -395,6 +404,9 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             // Direct AX assignment only. No clipboard, keystrokes, Enter, or send endpoint.
             let result=AXUIElementSetAttributeValue(now.editor,kAXValueAttribute as CFString,draft as CFString)
             if result == .success && string(now.editor,kAXValueAttribute) == draft {
+                self.validation["adoptionSource"]=source
+                self.validation["filledTextVerified"]=true
+                self.validation["filledCharacterCount"]=draft.count
                 self.adopted.insert(fresh.id+":"+String(fresh.version))
                 self.clear("已填入输入框，请在钉钉手动发送；本助手不会判定为已发送")
             } else {self.clear("填入未得到确认，请查看输入框；不会自动重试")}
