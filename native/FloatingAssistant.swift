@@ -155,8 +155,8 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         adopt.target=self;adopt.action=#selector(accept)
         actionPanel.contentView?.addSubview(adopt)
         installEnterTap()
-        // Mouse and fallback typing observation; no synthesized keys.
-        eventMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.keyDown,.leftMouseDown,.scrollWheel]) { [weak self] event in
+        // Only typing is observed. Mouse movement, clicks and scrolling never clear suggestions.
+        eventMonitor=NSEvent.addGlobalMonitorForEvents(matching:.keyDown) { [weak self] event in
             self?.observeInteraction(event)
         }
         localEventMonitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
@@ -235,21 +235,12 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         report()
     }
     func observeInteraction(_ event: NSEvent) {
-        guard panel.isVisible, let chat=snapshot, foregroundAllowed() else {return}
-        if event.type == .keyDown {
-            if expanded {validation["typingClosedExpanded"]=true}
-            suppressedChat=chat.fingerprint
-            clear("开始输入，已隐藏灰色建议；不会接管键盘")
-        } else if event.type == .scrollWheel {
-            if expanded && panel.frame.contains(NSEvent.mouseLocation) {return}
-            clear("滚动期间隐藏建议，随后重新定位")
-        } else if event.type == .leftMouseDown {
-            let point=NSEvent.mouseLocation
-            // Clicking the transparent text goes through to DingTalk unchanged.
-            let primaryHeight=NSScreen.screens.first?.frame.height ?? 0
-            let editor=NSRect(x:chat.rect.minX,y:primaryHeight-chat.rect.maxY,width:chat.rect.width,height:chat.rect.height)
-            if !editor.contains(point) && !actionPanel.frame.contains(point) {clear("重新确认当前聊天")}
-        }
+        guard event.type == .keyDown, panel.isVisible, let chat=snapshot, foregroundAllowed(),
+              shouldHideForTyping(focusedEditor:focusedEmptyEditor(),characters:event.characters,
+                                  commandOrControl:!event.modifierFlags.intersection([.command,.control]).isEmpty) else {return}
+        if expanded {validation["typingClosedExpanded"]=true}
+        suppressedChat=chat.fingerprint
+        clear("开始输入，已隐藏灰色建议；不会接管键盘")
     }
     func applicationWillTerminate(_ notification: Notification) {
         if let tap=keyTap {CGEvent.tapEnable(tap:tap,enable:false);CFMachPortInvalidate(tap)}

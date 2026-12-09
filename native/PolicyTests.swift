@@ -26,6 +26,13 @@ import CoreGraphics
     assert(!allowedForeground("local.dingcode.floating", ownBundle:"local.dingcode.floating", hasPanel:false))
     assert(!allowedForeground("com.other.app", ownBundle:"local.dingcode.floating", hasPanel:true))
     assert(!allowedForeground(nil, ownBundle:nil, hasPanel:true))
+    assert(shouldHideForTyping(focusedEditor:true,characters:"a",commandOrControl:false))
+    assert(shouldHideForTyping(focusedEditor:true,characters:"你",commandOrControl:false))
+    assert(!shouldHideForTyping(focusedEditor:false,characters:"a",commandOrControl:false))
+    assert(!shouldHideForTyping(focusedEditor:true,characters:"a",commandOrControl:true))
+    for value in ["", "\r", "\t", "\u{7f}", "\u{f700}", "\u{1b}"] {
+        assert(!shouldHideForTyping(focusedEditor:true,characters:value,commandOrControl:false))
+    }
     var enter=EnterAdoptionGesture()
     assert(enter.handle(down:true, repeatKey:false, eligible:false, pending:false, plain:true) == .pass)
     assert(enter.handle(down:true, repeatKey:false, eligible:true, pending:false, plain:false) == .pass)

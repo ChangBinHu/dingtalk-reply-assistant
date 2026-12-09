@@ -77,3 +77,11 @@ func suggestionOverflows(contentHeight: CGFloat, viewportHeight: CGFloat) -> Boo
 func shouldExpandSuggestion(overflow: Bool, preference: Bool?) -> Bool {
     overflow && (preference ?? true)
 }
+
+// Hide before IME composition starts, but not for navigation or shortcuts.
+func shouldHideForTyping(focusedEditor: Bool, characters: String?, commandOrControl: Bool) -> Bool {
+    guard focusedEditor, !commandOrControl, let characters=characters else {return false}
+    return characters.unicodeScalars.contains {
+        !CharacterSet.controlCharacters.contains($0) && !(0xF700...0xF8FF).contains($0.value)
+    }
+}
