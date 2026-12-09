@@ -22,6 +22,10 @@ private struct ActivityItem: Decodable {
 // Original vector mascot: no remote assets or additional permissions.
 private class AssistantAvatar: NSView {
     var working = false
+    var onDoubleClick: (() -> Void)?
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {onDoubleClick?()} else {super.mouseDown(with:event)}
+    }
     override func draw(_ dirtyRect: NSRect) {
         func shape(_ rect: NSRect, _ radius: CGFloat, _ color: NSColor) {
             color.setFill();NSBezierPath(roundedRect:rect,xRadius:radius,yRadius:radius).fill()
@@ -83,10 +87,12 @@ final class DesktopAssistant: NSObject {
     private var feed: ActivityFeed?
     private var listScroll: NSScrollView?
     private var savedScroll: CGFloat=0
+    private var compact=false
     private var hiddenVersions=UserDefaults.standard.dictionary(forKey:"hiddenActivityVersions") as? [String:Int] ?? [:]
     private var collapsed=UserDefaults.standard.bool(forKey:"activityCollapsed")
     private let session=URLSession(configuration:.ephemeral)
     var visible: Bool {panel.isVisible}
+    var onPrepareNavigate: ((String,Int)->Void)?
     var onNavigate: ((ReplyNavigation)->Void)?
 
     func start() {
@@ -142,6 +148,18 @@ final class DesktopAssistant: NSObject {
         UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
         return true
     }
+    // Diagnostic state contains only counts, never conversation content.
+    private var lastReminderAction="none"
+    private var reminderActionCount=0
+    private func reportReminderState(_ event: String, visibleCount: Int) {
+        let value: [String:Any] = ["event":event,"lastAction":lastReminderAction,
+            "actionCount":reminderActionCount,"visibleCount":visibleCount,
+            "hiddenCount":hiddenVersions.count,"time":Date().timeIntervalSince1970]
+        let directory=FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/DingCodeAssistant")
+        guard let data=try? JSONSerialization.data(withJSONObject:value) else {return}
+        try? data.write(to:directory.appendingPathComponent("reminder-diagnostics.json"),options:.atomic)
+    }
     private func label(_ text: String, size: CGFloat, color: NSColor, frame: NSRect) -> NSView {
         let label=NSTextField(wrappingLabelWithString:text)
         label.font = .systemFont(ofSize:size);label.textColor=color
@@ -155,13 +173,38 @@ final class DesktopAssistant: NSObject {
     }
     private func render(_ next: ActivityFeed) {
         let items=next.items.filter {hiddenVersions[$0.id] != $0.version}
+        reportReminderState("render",visibleCount:items.count)
         let hiddenCount=next.items.count-items.count
         let rows=collapsed ? 0 : min(3,items.count)
         let avatarHeight: CGFloat=next.show_avatar ? 88 : 0
         let height=CGFloat(rows)*110+64+avatarHeight
         if let scroll=listScroll {savedScroll=scroll.contentView.bounds.origin.y}
         listScroll=nil
+        if items.isEmpty {
+            guard next.show_avatar else {panel.orderOut(nil);return}
+            var origin=compact ? panel.frame.origin : NSPoint(x:panel.frame.minX+265,y:panel.frame.maxY-88)
+            let screen=NSScreen.screens.first(where:{$0.visibleFrame.intersects(panel.frame)}) ?? NSScreen.main
+            if let frame=screen?.visibleFrame {
+                origin.x=max(frame.minX,min(origin.x,frame.maxX-70))
+                origin.y=max(frame.minY,min(origin.y,frame.maxY-88))
+            }
+            compact=true
+            panel.setFrame(NSRect(origin:origin,size:NSSize(width:70,height:88)),display:true)
+            let avatar=AssistantAvatar(frame:NSRect(x:0,y:0,width:70,height:88))
+            avatar.toolTip=hiddenCount>0 ? "暂无新提醒，双击恢复已隐藏的提醒；拖动可移动" : "暂无新提醒；拖动可移动"
+            avatar.onDoubleClick={ [weak self] in self?.restoreReminders() }
+            let menu=NSMenu()
+            if hiddenCount>0 {
+                let restore=NSMenuItem(title:"恢复已隐藏的提醒",action:#selector(restoreReminders),keyEquivalent:"")
+                restore.target=self;menu.addItem(restore)
+            }
+            avatar.menu=menu
+            panel.contentView=avatar;panel.hasShadow=false;panel.orderFrontRegardless()
+            return
+        }
         var origin=panel.frame.origin
+        if compact {origin.x-=265;origin.y-=height-88;compact=false}
+        panel.hasShadow=true
         let screen=NSScreen.screens.first(where:{$0.visibleFrame.intersects(panel.frame)}) ?? NSScreen.main
         if let frame=screen?.visibleFrame {
             origin.x=max(frame.minX,min(origin.x,frame.maxX-350))
@@ -191,9 +234,6 @@ final class DesktopAssistant: NSObject {
             let restore=NSButton(title:"恢复",target:self,action:#selector(restoreReminders))
             restore.bezelStyle = .inline;restore.frame=NSRect(x:224,y:top-36,width:48,height:22)
             restore.toolTip="恢复隐藏的 \(hiddenCount) 条提醒";card.addSubview(restore)
-        }
-        if !collapsed && items.isEmpty {
-            card.addSubview(label(hiddenCount>0 ? "提醒已隐藏，任务仍保留在审核页" : "正在关注新消息",size:11,color:.secondaryLabelColor,frame:NSRect(x:16,y:8,width:250,height:18)))
         }
         if !collapsed && !items.isEmpty {
             let scroll=NSScrollView(frame:NSRect(x:4,y:8,width:342,height:CGFloat(rows)*110))
@@ -243,17 +283,21 @@ final class DesktopAssistant: NSObject {
     @objc private func hideReminder(_ sender: NSButton) {
         guard let id=sender.identifier?.rawValue,let feed=feed,
               let item=feed.items.first(where:{$0.id == id}) else {return}
+        lastReminderAction="hide";reminderActionCount+=1
         hiddenVersions[id]=item.version
         UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
         render(feed)
     }
     @objc private func clearReminders() {
         guard let feed=feed else {return}
+        lastReminderAction="clear";reminderActionCount+=1
         for item in feed.items {hiddenVersions[item.id]=item.version}
         UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
         render(feed)
     }
     @objc private func restoreReminders() {
+        lastReminderAction="restore";reminderActionCount+=1
+        collapsed=false;UserDefaults.standard.set(false,forKey:"activityCollapsed")
         restorePauseUntil=ProcessInfo.processInfo.systemUptime+30
         viewedTracker=ViewedReminderTracker()
         hiddenVersions.removeAll();UserDefaults.standard.removeObject(forKey:"hiddenActivityVersions")
@@ -266,6 +310,7 @@ final class DesktopAssistant: NSObject {
     @objc private func openTask(_ sender: NSButton) {
         guard let id=sender.identifier?.rawValue,UUID(uuidString:id) != nil else {return}
         guard !navigating,let opened=feed?.items.first(where:{$0.id == id}) else {return};navigating=true
+        onPrepareNavigate?(id,opened.version)
         var request=URLRequest(url:URL(string:"http://127.0.0.1:8765/api/tasks/"+id+"/conversation")!)
         request.timeoutInterval=20
         session.dataTask(with:request) {[weak self] data,response,_ in

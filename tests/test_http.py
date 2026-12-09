@@ -103,7 +103,13 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(self.request('POST',path,{},self.headers())[0],400)
             check.assert_not_called()
             self.assertEqual(self.request('POST',path,{'version':task['version']},self.headers())[0],200)
-            check.assert_called_once_with(task['id'],task['version'])
+            check.assert_called_once_with(task['id'],task['version'],display=False)
+            check.reset_mock()
+            self.assertEqual(self.request('POST',path,{'version':task['version'],'purpose':'display'},self.headers())[0],200)
+            check.assert_called_once_with(task['id'],task['version'],display=True)
+            check.reset_mock()
+            self.assertEqual(self.request('POST',path,{'version':task['version'],'purpose':'unknown'},self.headers())[0],400)
+            check.assert_not_called()
 
     def test_dns_rebinding_host_is_rejected(self):
         code, _ = self.request('GET', '/api/state', headers={'Host': 'evil.example'})

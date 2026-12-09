@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import secrets
 import subprocess
 import threading
@@ -11,6 +12,7 @@ from .dingtalk import own_open_id, recent_reply_messages, is_system_private
 
 from .analysis import Analyzer
 from .auth import DwsAuth
+from .account_cache import AccountCache
 from .config import Config
 from .dingtalk import Listener, consume_specs, identity, send_message, conversation_link
 from .store import Conflict, Store
@@ -30,6 +32,7 @@ class Service:
         self.memory_worker = None
         self.memory_offset = 0
         self.reply_check_lock = threading.Lock()
+        self.account_cache = AccountCache(lambda profile: identity(profile))
         self.token = secrets.token_urlsafe(32)
         self.sender = sender or send_message
         self.analyzer = analyzer or Analyzer()
@@ -63,6 +66,7 @@ class Service:
             self.memory_worker.start()
 
     def restart_listeners(self):
+        self.account_cache.clear()
         if not self.listen_enabled or self.stop_event.is_set():
             return
         def restart():
@@ -180,7 +184,7 @@ class Service:
     def memory_view(self):
         return dict(status=self.memory_status, samples=self.memory.list())
 
-    def reconcile_reply(self, task_id, version):
+    def reconcile_reply(self, task_id, version, display=False):
         """On-demand at display/context change/adoption, never a history polling loop."""
         task = self.store.get(task_id)
         if task['version'] != version:
@@ -190,15 +194,19 @@ class Service:
         if not self.reply_check_lock.acquire(blocking=False):
             raise ValueError('正在核对回复状态，请稍后重试')
         try:
-            account = identity(task['profile'])
+            account = self.account_cache.get(task['profile'], fresh=not display)
             canonical = account.get('corp_id', '')+':'+account.get('user_id', '')
             if not account.get('user_id') or task['profile'] not in (account['corp_id'], canonical):
                 raise ValueError('无法核对任务账号，暂停展示建议')
-            own = own_open_id(canonical, account['user_id'])
             scoped = dict(task, profile=canonical)
-            link = conversation_link(scoped)
+            # Independent reads after verifying the account. No display-result cache:
+            # adoption always queries current account and message state again.
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix='reply-check') as pool:
+                own_future = pool.submit(own_open_id, canonical, account['user_id'])
+                link_future = pool.submit(conversation_link, scoped)
+                messages_future = pool.submit(recent_reply_messages, scoped)
+                own, link, messages = own_future.result(), link_future.result(), messages_future.result()
             cid = parse_qs(urlsplit(link['url']).query).get('openConversationId', [''])[0]
-            messages = recent_reply_messages(scoped)
             verified = False
             for candidate in self.store.list():
                 if (candidate['source'] != 'live' or candidate['status'] not in ACTIVE or

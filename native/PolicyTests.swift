@@ -8,6 +8,15 @@ import CoreGraphics
         row.merge(overrides) { _, new in new }
         return try JSONDecoder().decode(ReplyTask.self, from: JSONSerialization.data(withJSONObject: row))
     }
+    let prefetchedTask = try task(["draft":"建议"])
+    let prefetch = DisplayPrefetch(reply:CheckedReply(verified:true,task:prefetchedTask),completedAt:10)
+    assert(prefetch.matches(prefetchedTask,now:12))
+    let newerPrefetchTask = try task(["version":2])
+    assert(!prefetch.matches(newerPrefetchTask,now:12))
+    let otherPrefetchTask = try task(["target":"other"])
+    assert(!prefetch.matches(otherPrefetchTask,now:12))
+    assert(!prefetch.matches(prefetchedTask,now:16))
+    assert(!DisplayPrefetch(reply:CheckedReply(verified:false,task:prefetchedTask),completedAt:10).matches(prefetchedTask,now:12))
     let one = try task()
     let checked=ReplyCheckContext(task:one,chat:"同事",messages:["问题"])
     assert(checked == ReplyCheckContext(task:one,chat:"同事",messages:["问题"]))

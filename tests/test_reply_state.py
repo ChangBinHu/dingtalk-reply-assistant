@@ -83,3 +83,38 @@ class ReplyStateTests(unittest.TestCase):
             self.assertEqual(result['task']['status'],'resolved')
             self.assertEqual(service.store.get(unrelated['id'])['status'],'queued')
             self.assertEqual(sent,[])
+
+    def test_reconcile_reads_independent_facts_in_parallel_and_rechecks_each_time(self):
+        import threading
+        with tempfile.TemporaryDirectory() as root:
+            service=Service(Path(root))
+            task=service.store.ingest(dict(key='peer:question',kind='private',target='peer',sender='同事',
+                text='性能问题',source='live',profile='corp:account'))
+            barrier=threading.Barrier(3,timeout=2)
+            def own(*args):
+                barrier.wait();return 'me'
+            def link(*args):
+                barrier.wait();return {'url':'dingtalk://dingtalkclient/page/conversation?openConversationId=cid'}
+            def messages(*args):
+                barrier.wait();return [self.msg('question','peer',1)]
+            with patch('assistant_app.service.identity',return_value={'corp_id':'corp','user_id':'account'}), \
+                 patch('assistant_app.service.own_open_id',side_effect=own) as lookup, \
+                 patch('assistant_app.service.conversation_link',side_effect=link), \
+                 patch('assistant_app.service.recent_reply_messages',side_effect=messages):
+                for _ in range(2):
+                    self.assertTrue(service.reconcile_reply(task['id'],task['version'])['verified'])
+                self.assertEqual(lookup.call_count,2)  # adoption must not reuse a display check
+
+    def test_account_switch_on_adoption_blocks_old_task_and_updates_cache(self):
+        with tempfile.TemporaryDirectory() as root:
+            service=Service(Path(root))
+            task=service.store.ingest(dict(key='peer:question',kind='private',target='peer',sender='同事',
+                text='问题',source='live',profile='corp:account'))
+            with patch('assistant_app.service.identity',return_value={'corp_id':'corp','user_id':'account'}):
+                service.account_cache.get('corp:account')
+            with patch('assistant_app.service.identity',return_value={'corp_id':'corp','user_id':'different'}), \
+                 patch('assistant_app.service.recent_reply_messages') as messages:
+                with self.assertRaisesRegex(ValueError,'无法核对任务账号'):
+                    service.reconcile_reply(task['id'],task['version'])
+                messages.assert_not_called()
+            self.assertEqual(service.account_cache.get('corp:account')['user_id'],'different')

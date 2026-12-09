@@ -181,3 +181,16 @@ func groupRecoveryCandidates(_ tasks: [ReplyTask], visible: [String]) -> [ReplyT
     }
     return matches.count == 1 ? matches : []
 }
+
+// Display-only prefetch. Adoption must always perform a new reconciliation.
+struct DisplayPrefetch {
+    let reply:CheckedReply
+    let completedAt:Double
+    func matches(_ task:ReplyTask, now:Double) -> Bool {
+        let checked=reply.task
+        return now>=completedAt && now-completedAt<=5 && reply.verified &&
+            checked.status == "review" && task.status == "review" &&
+            checked.id == task.id && checked.version == task.version &&
+            checked.profile == task.profile && checked.target == task.target && checked.kind == task.kind
+    }
+}

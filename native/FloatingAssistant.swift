@@ -131,6 +131,11 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     var adoptionPending = false
     var adopted = Set<String>()
     var status = "等待钉钉聊天窗口"
+    var displayPrefetch:DisplayPrefetch?
+    var prefetchGeneration=0
+    var pendingPrefetch:String?
+    var navigationStarted:Double?
+    var navigationLatency:Double?
     var navigation: ReplyNavigation?
     var navigationFingerprint: String?
     var checkedReplyContext:ReplyCheckContext?
@@ -162,12 +167,16 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        desktopAssistant.onPrepareNavigate = {[weak self] id,version in
+            self?.prepareDisplay(id:id,version:version)
+        }
         desktopAssistant.onNavigate = {[weak self] link in
             guard let self=self else {return}
             self.clear("正在定位对应会话草稿")
             self.navigation=link;self.navigationFingerprint=nil
             self.checkedReplyContext=nil;self.verifiedReplyContext=nil
             self.suppressedChat=nil;self.lastFetch=Date.distantPast
+            self.tick()
         }
         if backend == nil {desktopAssistant.start()}
         statusItem = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
@@ -317,7 +326,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         if expanded && documentHeight > viewportHeight+1 && scrollOffset+viewportHeight >= documentHeight-2 {
             validation["scrolledToBottom"]=true
         }
-        let value:[String:Any] = ["scrollOffset":scrollOffset,"documentHeight":documentHeight,"viewportHeight":viewportHeight,"validation":validation,"desktopAssistantVisible":desktopAssistant.visible,"status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","enterAdoptionAvailable":enterAvailable,"expanded":expanded,"preview":preview]
+        let value:[String:Any] = ["navigationDisplaySeconds":navigationLatency ?? -1,"scrollOffset":scrollOffset,"documentHeight":documentHeight,"viewportHeight":viewportHeight,"validation":validation,"desktopAssistantVisible":desktopAssistant.visible,"status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","enterAdoptionAvailable":enterAvailable,"expanded":expanded,"preview":preview]
         if let data=try? JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]) {
             let path=directory.appendingPathComponent("floating-status.json")
             try? data.write(to:path,options:.atomic)
@@ -348,6 +357,23 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     func foregroundAllowed() -> Bool {
         allowedForeground(NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
                           ownBundle:Bundle.main.bundleIdentifier, hasPanel:panel.isVisible && snapshot != nil)
+    }
+    func prepareDisplay(id:String,version:Int) {
+        prefetchGeneration+=1
+        let generation=prefetchGeneration
+        displayPrefetch=nil;pendingPrefetch=id+":"+String(version)
+        navigationStarted=ProcessInfo.processInfo.systemUptime;navigationLatency=nil
+        request("/api/tasks/"+id) {[weak self] data in
+            guard let self=self,self.prefetchGeneration == generation else {return}
+            guard let data=data,let full=try? JSONDecoder().decode(ReplyTask.self,from:data),
+                  full.version == version,full.status == "review" else {self.pendingPrefetch=nil;return}
+            self.reconcileReply(full,display:true) {result in
+                guard self.prefetchGeneration == generation else {return}
+                self.pendingPrefetch=nil
+                if let result=result {self.displayPrefetch=DisplayPrefetch(reply:result,completedAt:ProcessInfo.processInfo.systemUptime)}
+                self.lastFetch=Date.distantPast;self.tick()
+            }
+        }
     }
     func tick() {
         guard backendReady else {clear("等待本机后台启动");return}
@@ -411,12 +437,20 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             }
             guard let selected=matches.first else {self.busy=false;self.clear("当前会话没有唯一且可核对的草稿（需完整原消息匹配）");return}
             let context=ReplyCheckContext(task:selected,chat:chat.fingerprint,messages:chat.messages)
+            if self.pendingPrefetch == selected.id+":"+String(selected.version) {
+                self.busy=false;self.status="正在预取并核对对应草稿";self.report();return
+            }
+            if let prefetched=self.displayPrefetch,
+               prefetched.matches(selected,now:ProcessInfo.processInfo.systemUptime) {
+                self.checkedReplyContext=context;self.verifiedReplyContext=context
+                self.displayPrefetch=nil
+            }
             if self.checkedReplyContext != context {
                 self.checkedReplyContext=context;self.verifiedReplyContext=nil
                 self.task=nil;self.snapshot=chat;self.adopt.isEnabled=false
                 self.panel.orderOut(nil);self.actionPanel.orderOut(nil)
                 self.status="正在核对消息是否已经回复";self.report()
-                self.reconcileReply(selected) { result in
+                self.reconcileReply(selected,display:true) { result in
                     self.busy=false
                     guard self.epoch == requestedEpoch,let now=currentChat(),now.same(as:chat),
                           now.messages == chat.messages,self.foregroundAllowed() else {
@@ -428,7 +462,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                         self.clear(result?.task.status == "resolved" ? "该消息已处理，旧建议已收起" : "暂时无法核对回复状态；切换会话后重试")
                         return
                     }
-                    self.verifiedReplyContext=context;self.lastFetch=Date.distantPast
+                    self.verifiedReplyContext=context;self.lastFetch=Date.distantPast;self.tick()
                 }
                 return
             }
@@ -450,6 +484,10 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                 self.suggestion.stringValue=draft;self.adopt.title=(self.enterAvailable ? "↵ " : "")+"采纳到\(now.title)的输入框"
                 self.adopt.toolTip="完整建议（采纳仅填入，不发送）：\n"+draft
                 self.adopt.isEnabled = !self.adoptionPending;guard self.position(now) else {self.clear("输入框可见空间不足，灰色建议已隐藏");return};self.panel.orderFrontRegardless();self.actionPanel.orderFrontRegardless()
+                if self.navigationLatency == nil,let started=self.navigationStarted,
+                   self.navigation?.id == full.id {
+                    self.navigationLatency=ProcessInfo.processInfo.systemUptime-started
+                }
                 self.status="已匹配会话草稿与空输入框；采纳仅填入文字";self.report()
             }
         }
@@ -509,7 +547,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {completion(valid ? data:nil)}
         }.resume()
     }
-    func reconcileReply(_ task:ReplyTask,completion:@escaping(CheckedReply?)->Void) {
+    func reconcileReply(_ task:ReplyTask,display:Bool=false,completion:@escaping(CheckedReply?)->Void) {
         request("/api/state") { [weak self] data in
             guard let self=self,let data=data,
                   let state=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
@@ -518,7 +556,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
             request.httpMethod="POST";request.timeoutInterval=90
             request.setValue("application/json",forHTTPHeaderField:"Content-Type")
             request.setValue(token,forHTTPHeaderField:"X-Assistant-Token")
-            request.httpBody=try? JSONSerialization.data(withJSONObject:["version":task.version])
+            request.httpBody=try? JSONSerialization.data(withJSONObject:["version":task.version,"purpose":display ? "display" : "adopt"])
             self.session.dataTask(with:request) {data,response,_ in
                 let valid=(response as? HTTPURLResponse)?.statusCode == 200 && (data?.count ?? 0)<4_000_000
                 let checked=valid ? data.flatMap {try? JSONDecoder().decode(CheckedReply.self,from:$0)} : nil
