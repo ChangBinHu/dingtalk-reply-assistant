@@ -130,13 +130,39 @@ func normalizedGroupMessage(_ text: String) -> String {
         .replacingOccurrences(of:"(?m)^\\s*(?:[-]\\s+|[•●]\\s*)",with:"",options:.regularExpression)
         .filter {!$0.isWhitespace}
 }
+// DWS encodes images as media references and mentions as names, while AX
+// exposes both as attachments. Preserve the complete body and attachment count.
+func groupMessageMatches(_ original: String, _ rendered: String) -> Bool {
+    let plain=normalizedGroupMessage(original)
+    if plain.count>=12 && plain == normalizedGroupMessage(rendered) {return true}
+    var expected=original.replacingOccurrences(
+        of:"\\[图片消息\\]\\(mediaId=[^\\)\\r\\n]+\\)",with:"\u{FFFC}",options:.regularExpression)
+    expected=expected.replacingOccurrences(
+        of:"(^|\\s|cc)@[\\p{L}\\p{N}_-]+(?=\\s|$)",with:"$1\u{FFFC}",options:.regularExpression)
+    let actual=rendered.replacingOccurrences(of:"[未知]",with:"\u{FFFC}")
+        .replacingOccurrences(of:"[附带的图像]",with:"\u{FFFC}")
+    let count=expected.filter {$0 == "\u{FFFC}"}.count
+    let body=normalizedGroupMessage(expected)
+    guard count>0,body.count>=12,actual.filter({$0 == "\u{FFFC}"}).count == count else {return false}
+    return body == normalizedGroupMessage(actual)
+}
+
 func groupCandidates(_ tasks: [ReplyTask], navigation: ReplyNavigation?, title: String,
                      isGroup: Bool, visible: [String]) -> [ReplyTask] {
     guard let link=navigation,link.kind == "group",isGroup,title == link.title else {return []}
-    return tasks.filter {
-        let original=normalizedGroupMessage($0.text)
-        return $0.id == link.id && $0.version == link.version && $0.kind == "group" &&
-            $0.source == "live" && $0.status == "review" && $0.target == link.target && $0.profile == link.profile &&
-            original.count>=12 && visible.contains {normalizedGroupMessage($0)==original}
+    return tasks.filter { task in
+        let original=normalizedGroupMessage(task.text)
+        return task.id == link.id && task.version == link.version && task.kind == "group" &&
+            task.source == "live" && task.status == "review" && task.target == link.target && task.profile == link.profile &&
+            original.count>=12 && visible.contains {groupMessageMatches(task.text,$0)}
     }
+}
+
+// Recovery is read-only and still needs server-side conversation resolution.
+func groupRecoveryCandidates(_ tasks: [ReplyTask], visible: [String]) -> [ReplyTask] {
+    let matches=tasks.filter {task in
+        task.kind == "group" && task.source == "live" && task.status == "review" &&
+            visible.contains {groupMessageMatches(task.text,$0)}
+    }
+    return matches.count == 1 ? matches : []
 }

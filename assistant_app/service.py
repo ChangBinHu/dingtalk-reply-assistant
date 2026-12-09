@@ -7,7 +7,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit, parse_qs
 from .memory import Memory, classify_reply
-from .dingtalk import own_open_id, recent_reply_messages
+from .dingtalk import own_open_id, recent_reply_messages, is_system_private
 
 from .analysis import Analyzer
 from .config import Config
@@ -45,6 +45,9 @@ class Service:
     def start(self, listen=True):
         self.listen_enabled = listen
         self.store.recover()
+        for task in self.store.list():
+            if task['source'] == 'live' and is_system_private(task) and task['status'] in {'queued', 'analyzing', 'review', 'needs_project', 'failed'}:
+                self.store.dismiss(task['id'], task['version'])
         self.worker = threading.Thread(target=self.work, daemon=True, name='analysis-worker')
         self.worker.start()
         if listen:
@@ -114,6 +117,7 @@ class Service:
             tasks = [t for t in self.store.list() if t['source']=='live'
                      and t['profile'] in (account['corp_id'], profile)
                      and not (t['kind']=='private' and t['target']==own)
+                     and not is_system_private(t)
                      and t['created'] > time.time()-48*3600
                      and t['status'] not in ('dismissed', 'sent')]
             groups = {}
@@ -171,6 +175,8 @@ class Service:
             raise ValueError('无法核对消息发送人，未建立回复任务')
         if sender_id == own_id:
             return
+        if is_system_private(msg):
+            return
         self.store.ingest(dict(msg, profile=profile))
         self.wake.set()
 
@@ -190,6 +196,9 @@ class Service:
                 self.wake.clear()
                 continue
             try:
+                if task['source'] == 'live' and is_system_private(task):
+                    self.store.dismiss(task['id'], task['version'])
+                    continue
                 cfg = self.config.get()
                 task = self.store.start_analysis(task['id'], task['project_id'])
                 account = self.identity

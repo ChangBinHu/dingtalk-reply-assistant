@@ -60,6 +60,22 @@ import CoreGraphics
     assert(groupCandidates([wrongGroup],navigation:link,title:"研发群",isGroup:true,visible:rendered).isEmpty)
     let newGroupDraft=try task(["kind":"group","target":"cid1","text":groupTask.text,"version":2])
     assert(groupCandidates([newGroupDraft],navigation:link,title:"研发群",isGroup:true,visible:rendered).isEmpty)
+    let ccTask=try task(["kind":"group","target":"cid1","text":"gpt共鸣模式7宝石和10宝石，各开1%观察\ncc@陆紫涵04 @胡长斌 @许芮25 @黄中01 "])
+    let ccRendered="gpt共鸣模式7宝石和10宝石，各开1%观察\ncc\u{FFFC}\u{FFFC}\u{FFFC}\u{FFFC}"
+    assert(groupCandidates([ccTask],navigation:link,title:"研发群",isGroup:true,visible:[ccRendered]).count==1)
+    assert(groupCandidates([ccTask],navigation:link,title:"研发群",isGroup:true,visible:[ccRendered.replacingOccurrences(of:"1%",with:"10%")]).isEmpty)
+    assert(groupCandidates([ccTask],navigation:link,title:"研发群",isGroup:true,visible:[String(ccRendered.dropLast())]).isEmpty)
+    let richOriginal="[图片消息](mediaId=test-image)这里聊天重置功能要做吗，我看原来角色聊天室点击会调用/service/message/clear-message接口 @胡长斌"
+    let richRendered="\u{FFFC}\n这里聊天重置功能要做吗，我看原来角色聊天室点击会调用/service/message/clear-message接口 \u{FFFC}"
+    assert(groupMessageMatches(richOriginal,richRendered))
+    assert(!groupMessageMatches(richOriginal,richRendered.replacingOccurrences(of:"clear-message",with:"delete-message")))
+    assert(!groupMessageMatches(richOriginal,String(richRendered.dropLast())))
+    assert(!groupMessageMatches("[图片消息](mediaId=x) @胡长斌","\u{FFFC} \u{FFFC}"))
+    let recover=try task(["kind":"group","target":"cid1","text":richOriginal])
+    assert(groupRecoveryCandidates([recover],visible:[richRendered]).count==1)
+    let ambiguous=try task(["id":"two","kind":"group","target":"cid2","text":richOriginal])
+    assert(groupRecoveryCandidates([recover,ambiguous],visible:[richRendered]).isEmpty)
+    assert(groupRecoveryCandidates([recover],visible:[]).isEmpty)
     var viewed=ViewedReminderTracker()
     assert(viewed.observe(keys:["one:1"],context:"chat",now:0).isEmpty)
     assert(viewed.observe(keys:["one:1"],context:"chat",now:1).isEmpty)

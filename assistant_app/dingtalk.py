@@ -12,6 +12,17 @@ PRIVATE = 'user_im_message_receive_o2o'
 PRIVATE_ALL = 'user_im_message_receive_o2o_all'
 
 
+# Built-in product exclusions, not a user-managed contact list.
+SYSTEM_PRIVATE_IDS = {'D8357YXQfsiS0LcbaYJZGt2giEiE', 'DiSN1LZRk2b2yxaQ1mUYxhuQiEiE'}
+SYSTEM_PRIVATE_NAMES = {'邮箱助手', '钉钉运动'}
+
+
+def is_system_private(message):
+    return message.get('kind') == 'private' and (
+        message.get('sender_id', message.get('target')) in SYSTEM_PRIVATE_IDS
+        or message.get('sender', '').strip() in SYSTEM_PRIVATE_NAMES)
+
+
 def parse_event(raw):
     kind = raw.get('event_type', raw.get('type', ''))
     if kind not in (AT, GROUP_ALL, PRIVATE, PRIVATE_ALL):

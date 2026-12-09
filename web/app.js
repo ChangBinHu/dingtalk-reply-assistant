@@ -108,7 +108,13 @@ function projectCard(project) {
   const top=el('div','config-row-head wide');top.append(el('h3','',project.name||'新项目'));
   const remove=el('button','danger','移除');remove.onclick=()=>card.remove();top.append(remove);card.append(top);
   for(const [key,title,kind] of [['name','项目名称','input'],['path','本地代码目录','input'],['description','业务描述','textarea'],['keywords','匹配关键词（用逗号分隔）','input']]) {
-    const [wrap,input]=field(title,key==='keywords'?(project.keywords||[]).join('，'):project[key],kind);input.dataset.key=key;if(key==='description'||key==='keywords')wrap.classList.add('wide');card.append(wrap);
+    const [wrap,input]=field(title,key==='keywords'?(project.keywords||[]).join('，'):project[key],kind);input.dataset.key=key;
+    if(key==='path') {
+      const row=el('div','directory-field'), pick=el('button','secondary','选择目录');pick.type='button';
+      pick.onclick=action(async()=>{const result=await api('/api/directories/select',{initial:input.value});if(result.path&&input.isConnected){input.value=result.path;toast('目录已填入，点击保存配置后生效');}});
+      row.append(input,pick);wrap.append(row);
+    }
+    if(key==='description'||key==='keywords')wrap.classList.add('wide');card.append(wrap);
   }return card;
 }
 function contactRow(contact) {const row=el('div','contact-row');for(const [key,title] of [['name','联系人名称'],['user_id','钉钉 userId']]){const [wrap,input]=field(title,contact[key]);input.dataset.key=key;row.append(wrap);}const remove=el('button','danger','移除');remove.onclick=()=>{row.remove();$('no-contacts').hidden=!!$('contacts').children.length;};row.append(remove);return row;}

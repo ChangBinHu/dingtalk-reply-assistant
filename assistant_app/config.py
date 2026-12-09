@@ -20,6 +20,8 @@ DEFAULT = {
 def validate_config(value):
     if not isinstance(value, dict):
         raise ValueError('配置必须为 JSON 对象')
+    # Retire the short-lived configurable list without breaking installed configs.
+    value = {k: v for k, v in value.items() if k != 'ignored_private_contacts'}
     unknown = set(value)-set(DEFAULT)
     if unknown:
         raise ValueError('未知配置字段: '+', '.join(sorted(unknown)))

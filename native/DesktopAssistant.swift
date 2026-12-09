@@ -88,7 +88,6 @@ final class DesktopAssistant: NSObject {
     private let session=URLSession(configuration:.ephemeral)
     var visible: Bool {panel.isVisible}
     var onNavigate: ((ReplyNavigation)->Void)?
-    private var pendingGroup: String?
 
     func start() {
         panel.title="钉答 · 任务提醒"
@@ -129,7 +128,7 @@ final class DesktopAssistant: NSObject {
             _=viewedTracker.observe(keys:[],context:"",now:now);return false
         }
         let matching=next.items.filter {item in
-            hiddenVersions[item.id] != item.version && item.id != pendingGroup &&
+            hiddenVersions[item.id] != item.version &&
             reminderMessageVisible(kind:item.kind,sender:item.sender,text:item.text,title:chat.title,
                 isGroup:chat.fingerprint.contains("归属于"),visible:chat.viewedMessages)
         }
@@ -241,12 +240,6 @@ final class DesktopAssistant: NSObject {
         button.target=self;button.action=action;button.setAccessibilityLabel(label)
         return button
     }
-    func suggestionPresented(_ id: String, version: Int) {
-        guard pendingGroup == id else {return}
-        pendingGroup=nil;hiddenVersions[id]=version
-        UserDefaults.standard.set(hiddenVersions,forKey:"hiddenActivityVersions")
-        if let feed=feed {render(feed)}
-    }
     @objc private func hideReminder(_ sender: NSButton) {
         guard let id=sender.identifier?.rawValue,let feed=feed,
               let item=feed.items.first(where:{$0.id == id}) else {return}
@@ -286,12 +279,8 @@ final class DesktopAssistant: NSObject {
                    parts.queryItems?.count == 1,parts.queryItems?.first?.name == "openConversationId",
                    NSWorkspace.shared.open(url) {
                     // Dismiss only the version that was clicked, never a newer result.
-                    self.pendingGroup=nil
-                    if opened.kind == "group" {self.pendingGroup=id}
-                    else {
-                        self.hiddenVersions[id]=opened.version
-                        UserDefaults.standard.set(self.hiddenVersions,forKey:"hiddenActivityVersions")
-                    }
+                    self.hiddenVersions[id]=opened.version
+                    UserDefaults.standard.set(self.hiddenVersions,forKey:"hiddenActivityVersions")
                     self.onNavigate?(ReplyNavigation(id:id,version:opened.version,kind:opened.kind,
                         target:opened.target,profile:opened.profile,title:value?["title"] as? String ?? ""))
                     self.collapsed=true

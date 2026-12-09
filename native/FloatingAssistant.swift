@@ -345,7 +345,30 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                 self.busy=false;self.clear("无法获取草稿或当前会话已变化");return
             }
             let matches=self.matchingTasks(tasks,chat:chat).filter { !self.adopted.contains($0.id+":"+String($0.version)) }
-            guard let selected=matches.first else {self.busy=false;self.clear("当前会话没有可核对的草稿（群聊需从对应提醒进入，且原消息可见）");return}
+            if matches.isEmpty,chat.fingerprint.contains("归属于"),
+               let candidate=groupRecoveryCandidates(tasks.filter { !self.adopted.contains($0.id+":"+String($0.version)) },visible:chat.messages).first {
+                self.status="正在核对当前群对应的回复草稿";self.report()
+                self.request("/api/tasks/"+candidate.id+"/conversation") { data in
+                    self.busy=false
+                    guard self.epoch == requestedEpoch else {return}
+                    guard let data=data,
+                          let value=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+                          value["title"] as? String == chat.title,
+                          let raw=value["url"] as? String,let parts=URLComponents(string:raw),
+                          parts.scheme == "dingtalk",parts.host == "dingtalkclient",parts.path == "/page/conversation",
+                          parts.queryItems?.count == 1,parts.queryItems?.first?.name == "openConversationId",
+                          parts.queryItems?.first?.value == candidate.target,
+                          let now=currentChat(),now.same(as:chat),now.input.isEmpty,self.foregroundAllowed() else {
+                        self.clear("当前群与草稿目标未通过核对，未显示建议");return
+                    }
+                    self.navigation=ReplyNavigation(id:candidate.id,version:candidate.version,kind:candidate.kind,
+                        target:candidate.target,profile:candidate.profile,title:now.title)
+                    self.navigationFingerprint=now.fingerprint
+                    self.lastFetch=Date.distantPast
+                }
+                return
+            }
+            guard let selected=matches.first else {self.busy=false;self.clear("当前会话没有唯一且可核对的草稿（需完整原消息匹配）");return}
             self.request("/api/tasks/"+selected.id) { data in
                 self.busy=false
                 guard self.epoch == requestedEpoch else {return}
@@ -361,7 +384,6 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                 self.suggestion.stringValue=draft;self.adopt.title=(self.enterAvailable ? "↵ " : "")+"采纳到\(now.title)的输入框"
                 self.adopt.toolTip="完整建议（采纳仅填入，不发送）：\n"+draft
                 self.adopt.isEnabled = !self.adoptionPending;guard self.position(now) else {self.clear("输入框可见空间不足，灰色建议已隐藏");return};self.panel.orderFrontRegardless();self.actionPanel.orderFrontRegardless()
-                self.desktopAssistant.suggestionPresented(full.id,version:full.version)
                 self.status="已匹配会话草稿与空输入框；采纳仅填入文字";self.report()
             }
         }
@@ -376,7 +398,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                     "profile":bound?.profile == link.profile,"target":bound?.target == link.target,
                     "originalLength":original.count,
                     "messageLengths":chat.messages.map {normalizedGroupMessage($0).count},
-                    "originalMatch":chat.messages.contains {normalizedGroupMessage($0)==original}]
+                    "originalMatch":chat.messages.contains {groupMessageMatches(bound?.text ?? "",$0)}]
             } else {validation["groupMatch"]=["navigation":false]}
             return groupCandidates(tasks,navigation:navigation,title:chat.title,isGroup:true,visible:chat.messages)
         }
@@ -454,6 +476,25 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
 
 @main struct Main {
     static func main() {
+        if let index=CommandLine.arguments.firstIndex(of:"--choose-directory") {
+            let app=NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            let panel=NSOpenPanel()
+            panel.title="选择本地代码目录";panel.prompt="选择目录"
+            panel.canChooseDirectories=true;panel.canChooseFiles=false
+            panel.allowsMultipleSelection=false;panel.canCreateDirectories=false
+            if CommandLine.arguments.count>index+1 {
+                let path=CommandLine.arguments[index+1]
+                var directory:ObjCBool=false
+                if FileManager.default.fileExists(atPath:path,isDirectory:&directory),directory.boolValue {
+                    panel.directoryURL=URL(fileURLWithPath:path)
+                }
+            }
+            app.activate(ignoringOtherApps:true)
+            let path:Any = panel.runModal() == .OK ? (panel.url?.path as Any? ?? NSNull()) : NSNull()
+            if let data=try? JSONSerialization.data(withJSONObject:["path":path]),let text=String(data:data,encoding:.utf8){print(text)}
+            return
+        }
         if CommandLine.arguments.contains("--probe") {
             let chat=currentChat()
             let result:[String:Any] = ["trusted":AXIsProcessTrusted(),"chatRecognized":chat != nil,

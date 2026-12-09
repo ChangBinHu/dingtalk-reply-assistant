@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .store import Conflict
+from .directories import choose_directory
 
 
 WEB = Path(__file__).resolve().parent.parent/'web'
@@ -92,6 +93,8 @@ def make_server(service, port=8765):
                         service.memory.resume()
                     if any(previous[key] != result[key] for key in ('profile', 'listen_at', 'private_mode', 'contacts')):
                         service.restart_listeners()
+                elif path == '/api/directories/select':
+                    result = choose_directory(data.get('initial', ''))
                 elif path == '/api/memory':
                     action = data.get('action')
                     if action == 'clear':

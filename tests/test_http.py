@@ -61,6 +61,17 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(data['samples'],[])
         self.assertEqual(self.sent,[])
 
+    def test_directory_picker_requires_authenticated_request(self):
+        from unittest.mock import patch
+        with patch('assistant_app.server.choose_directory', return_value={'path':None}) as choose:
+            code,_=self.request('POST','/api/directories/select',{'initial':''})
+            self.assertEqual(code,403)
+            choose.assert_not_called()
+            code,data=self.request('POST','/api/directories/select',{'initial':''},self.headers())
+            self.assertEqual(code,200)
+            self.assertIsNone(data['path'])
+            choose.assert_called_once_with('')
+
     def test_dns_rebinding_host_is_rejected(self):
         code, _ = self.request('GET', '/api/state', headers={'Host': 'evil.example'})
         self.assertEqual(code, 403)

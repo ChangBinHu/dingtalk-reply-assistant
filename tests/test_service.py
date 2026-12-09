@@ -56,6 +56,17 @@ class AnalyzerTests(unittest.TestCase):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_system_private_messages_are_filtered_without_configuration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            service=Service(Path(temp))
+            for name in ['邮箱助手','钉钉运动']:
+                msg=dict(key=name,kind='private',target='service-id',sender=name,sender_id='service-id',text='通知',source='live')
+                service.receive(msg,'corp','self')
+            self.assertEqual(service.store.list(),[])
+            service.receive(dict(msg,key='human',sender='普通同事',target='human-id',sender_id='human-id'),'corp','self')
+            service.receive(dict(msg,key='group',kind='group',target='cid'),'corp','self')
+            self.assertEqual(len(service.store.list()),2)
+
     def test_own_outgoing_messages_never_create_reply_tasks(self):
         with tempfile.TemporaryDirectory() as temp:
             service=Service(Path(temp))
