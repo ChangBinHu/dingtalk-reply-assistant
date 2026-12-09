@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const labels = {queued:'排队中',analyzing:'分析中',needs_project:'待选项目',review:'待审核',sent:'已发送',sending:'发送中',send_unknown:'待核实发送',failed:'分析失败',dismissed:'已忽略',resolved:'已处理'};
+const labels = {queued:'排队中',analyzing:'分析中',needs_project:'待选资料',review:'待审核',sent:'已发送',sending:'发送中',send_unknown:'待核实发送',failed:'分析失败',dismissed:'已忽略',resolved:'已处理'};
 let state, tasks = [], current = null, selected = null, filter = 'pending', view = 'inbox', dirty = false, prepared = null, polling = false;
 function el(tag, className, text) { const node = document.createElement(tag); if(className) node.className = className; if(text !== undefined) node.textContent = text; return node; }
 function toast(text) { $('toast').textContent = text; $('toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => $('toast').hidden = true, 5000); }
@@ -15,8 +15,8 @@ function time(value) { return new Date(value*1000).toLocaleString('zh-CN',{month
 function setView(next) {
   view = next; $('inbox-view').hidden = next !== 'inbox'; $('settings-view').hidden = next !== 'settings';
   $('nav-inbox').classList.toggle('active',next==='inbox'); $('nav-settings').classList.toggle('active',next==='settings');
-  $('page-title').textContent = next==='inbox' ? '回复审核' : '项目与监听';
-  $('page-subtitle').textContent = next==='inbox' ? '让代码提供依据，让你掌握最后一句话。' : '把消息与本地项目连接起来。';
+  $('page-title').textContent = next==='inbox' ? '回复审核' : '资料与监听';
+  $('page-subtitle').textContent = next==='inbox' ? '让资料提供依据，让你掌握最后一句话。' : '把消息与本地代码、知识文档连接起来。';
   if(next==='settings') {renderSetup().catch(e=>toast(e.message));renderSettings();renderMemory().catch(e=>toast(e.message));}
 }
 function renderStatus() {
@@ -59,7 +59,7 @@ function renderDetail() {
   const body=el('div','detail-body'); body.append(section('原始问题',el('div','original',t.text)));
   if(t.error)body.append(el('div','notice',t.error));
   const project=state.config.projects.find(p=>p.id===t.project_id);
-  if(t.status==='analyzing'||t.status==='queued')body.append(el('p','muted','正在匹配项目并分析本地代码，通常需要 1～3 分钟。你可以离开页面，任务会继续处理。'));
+  if(t.status==='analyzing'||t.status==='queued')body.append(el('p','muted','正在匹配资料来源并分析本地内容，通常需要 1～3 分钟。你可以离开页面，任务会继续处理。'));
   if(t.analysis.summary) {
     body.append(section('分析结论'+(project?' · '+project.name:''),el('h3','',t.analysis.summary)));
     body.append(el('div','analysis-text',t.analysis.analysis||''));
@@ -69,8 +69,8 @@ function renderDetail() {
     if(t.analysis.uncertainties?.length) body.append(el('div','uncertainties','仍需核实：\n'+t.analysis.uncertainties.join('\n')));
     const snap=t.snapshot;
     if(snap.path) {
-    body.append(el('p','muted','本地代码 · '+(snap.branch||'未知分支')+' · '+(snap.commit?.slice(0,9)||'无提交信息')+(snap.dirty?' · 含未提交改动':'')+'。不代表线上部署版本。'));
-    const excerpts=el('details'); excerpts.append(el('summary','','查看检索到的代码片段'));
+    for(const source of snap.sources||[snap])body.append(el('p','muted',(source.name?source.name+' · ':'')+(source.kind==='knowledge'?'本地知识库 · '+source.basis:'本地代码 · '+(source.branch||'未知分支')+' · '+(source.commit?.slice(0,9)||'无提交信息')+(source.dirty?' · 含未提交改动':'')+'。不代表线上部署版本。')));
+    const excerpts=el('details'); excerpts.append(el('summary','','查看检索到的资料片段'));
     for(const x of snap.excerpts||[])excerpts.append(el('h3','',x.path),el('pre','',x.code)); body.append(excerpts);
     } else { body.append(el('p','muted',snap.basis||'未检索代码')); }
   }
@@ -87,7 +87,7 @@ function renderDetail() {
   }
   if(['review','failed','needs_project','queued'].includes(t.status)) {
     const row=el('div','actions'), select=el('select'); select.setAttribute('aria-label','选择分析项目');
-    const automatic=el('option','','自动匹配项目'); automatic.value=''; select.append(automatic);
+    const automatic=el('option','','自动匹配资料来源'); automatic.value=''; select.append(automatic);
     for(const p of state.config.projects){const option=el('option','',p.name);option.value=p.id;select.append(option);}select.value=t.project_id;
     const analyze=el('button','secondary','重新分析'); analyze.onclick=action(async()=>{if(dirty&&!confirm('重新分析将覆盖未保存的草稿，继续？'))return;current=await api('/api/tasks/'+t.id+'/analyze',{version:t.version,project_id:select.value});dirty=false;renderDetail();await refresh();}); row.append(select,analyze);body.append(row);
   }
@@ -105,9 +105,12 @@ async function saveDraft() {
 function field(label,value,kind='input') {const wrap=el('label','',label), input=el(kind);input.value=value||'';if(kind==='textarea')input.rows=2;wrap.append(input);return [wrap,input];}
 function projectCard(project) {
   const card=el('div','project-card');card.dataset.id=project.id;
-  const top=el('div','config-row-head wide');top.append(el('h3','',project.name||'新项目'));
+  const top=el('div','config-row-head wide');top.append(el('h3','',project.name||'新资料来源'));
   const remove=el('button','danger','移除');remove.onclick=()=>card.remove();top.append(remove);card.append(top);
-  for(const [key,title,kind] of [['name','项目名称','input'],['path','本地代码目录','input'],['description','业务描述','textarea'],['keywords','匹配关键词（用逗号分隔）','input']]) {
+  const typeLabel=el('label','','资料类型'), type=el('select');type.dataset.key='kind';
+  for(const [value,label] of [['code','代码仓库'],['knowledge','本地知识库']]){const option=el('option','',label);option.value=value;type.append(option);}type.value=project.kind||'code';typeLabel.append(type);card.append(typeLabel);
+  const hint=el('p','muted wide');const updateHint=()=>hint.textContent=type.value==='knowledge'?'检索文件夹及子目录中的 Markdown、TXT 文档，无需 Git。暂不解析 PDF、Word 或图片。':'检索本地代码与相关说明，记录 Git 分支和提交信息。';type.onchange=updateHint;updateHint();card.append(hint);
+  for(const [key,title,kind] of [['name','来源名称','input'],['path','本地文件夹','input'],['description','业务描述','textarea'],['keywords','匹配关键词（用逗号分隔）','input']]) {
     const [wrap,input]=field(title,key==='keywords'?(project.keywords||[]).join('，'):project[key],kind);input.dataset.key=key;
     if(key==='path') {
       const row=el('div','directory-field'), pick=el('button','secondary','选择目录');pick.type='button';
@@ -166,7 +169,7 @@ function renderAuth(auth) {
   $('dws-login').disabled=auth.busy||auth.status==='pending';$('dws-check').disabled=auth.busy||auth.status==='pending';
   $('dws-cancel').hidden=auth.status!=='pending';
   $('dws-login').textContent=auth.status==='pending'?'等待授权…':auth.status==='authenticated'?'重新登录钉钉':auth.status==='unchecked'?'登录钉钉':'重新登录 / 重试';
-  $('dws-listener-status').textContent=state.status.connection_error?'监听尚未就绪：'+state.status.connection_error:'账号授权和监听状态独立；请在项目与监听中保存范围，并查看连接状态。';
+  $('dws-listener-status').textContent=state.status.connection_error?'监听尚未就绪：'+state.status.connection_error:'账号授权和监听状态独立；请在资料与监听中保存范围，并查看连接状态。';
   clearTimeout(renderAuth.timer);
   if(auth.busy||auth.status==='pending')renderAuth.timer=setTimeout(()=>renderSetup().catch(e=>toast(e.message)),1500);
 }

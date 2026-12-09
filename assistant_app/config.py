@@ -40,8 +40,11 @@ def validate_config(value):
         raise ValueError('最多支持 30 个项目')
     ids = set()
     for project in cfg['projects']:
-        if not isinstance(project, dict) or set(project) != {'id', 'name', 'path', 'description', 'keywords'}:
+        if not isinstance(project, dict) or set(project)-{'kind'} != {'id', 'name', 'path', 'description', 'keywords'}:
             raise ValueError('项目需要 id/name/path/description/keywords 字段')
+        project.setdefault('kind', 'code')
+        if project['kind'] not in ('code', 'knowledge'):
+            raise ValueError('资料类型必须为 code 或 knowledge')
         if not isinstance(project['id'], str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,60}', project['id']) or project['id'] in ids:
             raise ValueError('项目 ID 必须唯一且仅包含字母数字、下划线或短横线')
         ids.add(project['id'])
