@@ -32,6 +32,7 @@ import CoreGraphics
     assert(editor.contains(layout.text) && editor.contains(layout.action))
     assert(!layout.text.intersects(layout.action))
     assert(layout.text.maxY <= editor.maxY-24)
+    assert(layout.text.height == editor.height-32)
     assert(inlineSuggestionLayout(editor:CGRect(x:0,y:0,width:100,height:90),screen:screen) == nil)
     assert(inlineSuggestionLayout(editor:CGRect(x:-1000,y:0,width:550,height:30),screen:screen) == nil)
     assert(inlineSuggestionLayout(editor:CGRect(x:-1600,y:0,width:550,height:100),screen:screen) == nil)

@@ -124,7 +124,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         suggestion.isEditable=false;suggestion.isSelectable=false
         suggestion.isBordered=false;suggestion.drawsBackground=false
         suggestion.textColor = .placeholderTextColor;suggestion.font = .systemFont(ofSize:14)
-        suggestion.maximumNumberOfLines=3;suggestion.lineBreakMode = .byTruncatingTail
+        suggestion.maximumNumberOfLines=0;suggestion.lineBreakMode = .byWordWrapping
         panel.contentView?.addSubview(suggestion)
         adopt.frame=NSRect(x:0,y:0,width:230,height:22)
         adopt.bezelStyle = .inline;adopt.font = .systemFont(ofSize:11)

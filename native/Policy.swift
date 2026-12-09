@@ -41,7 +41,7 @@ func inlineSuggestionLayout(editor: CGRect, screen: CGRect) -> InlineSuggestionL
     guard editor.width >= 280, editor.height >= 50, screen.contains(editor) else {return nil}
     let actionWidth=min(230,editor.width-32)
     let action=CGRect(x:editor.maxX-actionWidth-8,y:editor.maxY-23,width:actionWidth,height:22)
-    let height=min(60,editor.height-32)
+    let height=editor.height-32
     let text=CGRect(x:editor.minX+8,y:editor.maxY-26-height,width:editor.width-16,height:height)
     guard editor.contains(text), editor.contains(action), !text.intersects(action) else {return nil}
     return InlineSuggestionLayout(text:text,action:action)
