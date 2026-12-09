@@ -49,6 +49,8 @@ def make_server(service, port=8765):
             try:
                 if path == '/api/state':
                     self.respond(200, dict(token=service.token, config=service.config.get(), status=service.status()))
+                elif path == '/api/activity':
+                    self.respond(200, service.activity())
                 elif path == '/api/tasks':
                     tasks = [{k: v for k, v in t.items() if k not in ('analysis', 'snapshot', 'draft', 'receipt')}
                              for t in service.store.list()]
@@ -78,8 +80,10 @@ def make_server(service, port=8765):
                     raise ValueError('请求必须是对象')
                 path = urlsplit(self.path).path
                 if path == '/api/config':
+                    previous = service.config.get()
                     result = service.config.save(data)
-                    service.restart_listeners()
+                    if any(previous[key] != result[key] for key in ('profile', 'listen_at', 'private_mode', 'contacts')):
+                        service.restart_listeners()
                 elif path == '/api/reconnect':
                     service.restart_listeners()
                     result = {'ok': True}

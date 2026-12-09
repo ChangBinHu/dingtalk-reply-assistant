@@ -8,7 +8,7 @@ from pathlib import Path
 
 DEFAULT = {
     'profile': '', 'listen_at': True, 'private_mode': 'contacts', 'contacts': [],
-    'notifications': True, 'model': '',
+    'notifications': True, 'assistant_avatar': True, 'model': '',
     'projects': [{'id': 'crushie', 'name': 'Crushie',
                   'path': '/Users/zyb/projects/crushie',
                   'description': 'AI 角色陪伴聊天平台，角色、故事、消息、记忆、订阅和宝石。Go / Gin / GORM。',
@@ -31,7 +31,7 @@ def validate_config(value):
             raise ValueError(f'{field} 格式不正确')
     if ',' in cfg['profile']:
         raise ValueError('每个实例只能选择一个组织')
-    for field in ('listen_at', 'notifications'):
+    for field in ('listen_at', 'notifications', 'assistant_avatar'):
         if type(cfg[field]) is not bool:
             raise ValueError(f'{field} 必须为布尔值')
     if not isinstance(cfg['projects'], list) or not 1 <= len(cfg['projects']) <= 30:

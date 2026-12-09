@@ -1,6 +1,5 @@
 import secrets
 import subprocess
-import sys
 import threading
 import uuid
 
@@ -107,10 +106,6 @@ class Service:
                 project_id, answer, snapshot = result
                 self.store.update(task['id'], {'analyzing'}, {'project_id': project_id})
                 self.store.finish_analysis(task['id'], answer, snapshot)
-                if cfg['notifications'] and sys.platform == 'darwin':
-                    subprocess.run(['osascript', '-e',
-                        'display notification "有一条回复草稿等待你审核，请打开本地审核页面。" with title "钉钉代码助手"'],
-                        capture_output=True, timeout=5)
             except Conflict:
                 pass  # Dismissed while analyzing: never bring the task back.
             except Exception as exc:
@@ -126,6 +121,28 @@ class Service:
         except Exception:
             return self.store.send_unknown(task_id)
         return self.store.sent(task_id, receipt)
+
+    def activity(self):
+        cfg = self.config.get()
+        result = dict(enabled=cfg['notifications'], show_avatar=cfg['assistant_avatar'], total=0, items=[])
+        if not result['enabled']:
+            return result
+        phases = {'queued': '发现待处理消息', 'analyzing': '处理中', 'review': '待确认',
+                  'needs_project': '需要介入', 'failed': '需要介入', 'send_unknown': '需要介入'}
+        tasks = sorted((t for t in self.store.list() if t['source'] == 'live' and t['status'] in phases),
+                       key=lambda t: t['updated'], reverse=True)
+        result['total'] = len(tasks)
+        for task in tasks[:3]:
+            status = task['status']
+            detail = {'queued': task['text'], 'analyzing': '正在匹配项目、分析问题与相关代码…',
+                      'review': task['draft'], 'needs_project': '请选择项目后继续分析',
+                      'failed': '分析失败，点击查看详情并重试',
+                      'send_unknown': '发送结果不明确，请在钉钉核实' }[status]
+            detail = ' '.join(detail.split())
+            result['items'].append(dict(id=task['id'], version=task['version'], sender=task['sender'],
+                                       kind=task['kind'], phase=phases[status], status=status,
+                                       detail=detail[:120]+('…' if len(detail)>120 else '')))
+        return result
 
     def status(self):
         return {'identity': self.identity, 'connection_error': self.connection_error,

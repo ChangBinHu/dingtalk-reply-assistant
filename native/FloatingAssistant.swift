@@ -117,9 +117,11 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     var adoptionPending = false
     var adopted = Set<String>()
     var status = "等待钉钉聊天窗口"
+    let desktopAssistant = DesktopAssistant()
     let session = URLSession(configuration:.ephemeral)
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        desktopAssistant.start()
         statusItem = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         statusItem.button?.title = "钉答"
         let menu = NSMenu()
@@ -267,7 +269,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         if expanded && documentHeight > viewportHeight+1 && scrollOffset+viewportHeight >= documentHeight-2 {
             validation["scrolledToBottom"]=true
         }
-        let value:[String:Any] = ["scrollOffset":scrollOffset,"documentHeight":documentHeight,"viewportHeight":viewportHeight,"validation":validation,"status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","enterAdoptionAvailable":enterAvailable,"expanded":expanded,"preview":preview]
+        let value:[String:Any] = ["scrollOffset":scrollOffset,"documentHeight":documentHeight,"viewportHeight":viewportHeight,"validation":validation,"desktopAssistantVisible":desktopAssistant.visible,"status":status,"trusted":AXIsProcessTrusted(),"panelVisible":panel.isVisible,"actionVisible":actionPanel.isVisible,"textClickThrough":panel.ignoresMouseEvents,"layout":"inline","enterAdoptionAvailable":enterAvailable,"expanded":expanded,"preview":preview]
         if let data=try? JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]) {
             let path=directory.appendingPathComponent("floating-status.json")
             try? data.write(to:path,options:.atomic)

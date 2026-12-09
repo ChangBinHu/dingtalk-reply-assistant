@@ -72,6 +72,21 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(data['source'], 'sample')
         self.assertFalse(self.sent)
 
+    def test_notification_settings_apply_without_restarting_message_listeners(self):
+        from unittest.mock import patch
+        cfg=self.service.config.get()
+        cfg.update(notifications=False,assistant_avatar=False)
+        with patch.object(self.service,'restart_listeners') as restart:
+            code,_=self.request('POST','/api/config',cfg,self.headers())
+            self.assertEqual(code,200)
+            restart.assert_not_called()
+        code,feed=self.request('GET','/api/activity')
+        self.assertEqual(code,200)
+        self.assertFalse(feed['enabled'])
+        self.assertFalse(feed['show_avatar'])
+        self.assertEqual(feed['items'],[])
+        self.assertFalse(self.sent)
+
     def test_send_timeout_stays_uncertain(self):
         def fail(_):
             raise TimeoutError('no reply')
