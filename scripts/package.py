@@ -140,7 +140,7 @@ def build(args):
     arch=platform.machine()
     minimum=platform.mac_ver()[0].split('.')[0]+'.0'
     channel='release' if args.release else 'preview'
-    output=ROOT/'dist'/f'DingCode-{args.version}-{arch}-{channel}'
+    output=ROOT/'dist'/f'钉小助-{args.version}-{arch}-{channel}'
     if output.exists(): raise ValueError('输出目录已存在；请更换版本或检查后手动移走旧产物')
     output.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix='dingcode-package-') as temp:
@@ -154,7 +154,7 @@ def build(args):
         if args.release: command+=['--codesign-identity',args.identity]
         command.append(str(ROOT/'scripts/backend_entry.py'))
         run(*command,cwd=ROOT)
-        appname='DingCodeFloating.app' if args.release else 'DingCodePreview.app'
+        appname='钉小助.app' if args.release else '钉小助测试版.app'
         app=output/appname;contents=app/'Contents';resources=contents/'Resources'
         macos=contents/'MacOS';macos.mkdir(parents=True);resources.mkdir()
         shutil.copytree(temp/'frozen/DingCodeBackend',resources/'backend',symlinks=True)
@@ -164,7 +164,7 @@ def build(args):
         run('swiftc','-O','-target',f'{arch}-apple-macosx{minimum}',
             *[ROOT/'native'/name for name in ('Policy.swift','BackendLauncher.swift','FloatingAssistant.swift','DesktopAssistant.swift')],'-o',binary)
         info={'CFBundleIdentifier':'local.dingcode.floating' if args.release else 'local.dingcode.preview',
-              'CFBundleName':'钉答' if args.release else '钉答测试版','CFBundleDisplayName':'钉答' if args.release else '钉答测试版',
+              'CFBundleName':'钉小助' if args.release else '钉小助测试版','CFBundleDisplayName':'钉小助' if args.release else '钉小助测试版',
               'CFBundleExecutable':'DingCodeFloating','CFBundlePackageType':'APPL',
               'CFBundleShortVersionString':args.version.split('-')[0],'CFBundleVersion':args.version.split('-')[0],
               'LSUIElement':True,'NSHighResolutionCapable':True,'LSMinimumSystemVersion':minimum}
@@ -200,7 +200,7 @@ def build(args):
         (volume/'Applications').symlink_to('/Applications')
         shutil.copyfile(ROOT/'docs/distribution.md',volume/'安装说明.md')
         dmg=output/(output.name+'.dmg')
-        run('hdiutil','create','-volname','DingCode '+channel,'-srcfolder',volume,'-format','UDZO',dmg)
+        run('hdiutil','create','-volname','钉小助 '+channel,'-srcfolder',volume,'-format','UDZO',dmg)
         if args.release:
             run(*sign,dmg);notarize(dmg,args.notary_profile)
             run('xcrun','stapler','staple',dmg);run('xcrun','stapler','validate',dmg)

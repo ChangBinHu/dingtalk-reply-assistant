@@ -1,19 +1,19 @@
-# 安装钉答
+# 安装钉小助
 
-钉答是个人开发的本机助手，不隶属于任何公司，也不是钉钉官方插件。
+钉小助是个人开发的本机助手，不隶属于任何公司，也不是钉钉官方插件。
 
 ## 当前安装包
 
 首次提供 Apple Silicon（M 系列）测试包。系统最低版本见同目录 build.json；当前使用 macOS 26 构建，仅完成本机隔离环境验证，不宣称支持更早系统或 Intel。
 
-名称含 preview 的包尚未通过 Apple Developer ID 签名及公证，不能当作正式发布版本。macOS 可能阻止打开；仅在确认来源与 SHA256 后，按系统“隐私与安全性”的提示决定是否允许，不要关闭 Gatekeeper 或批量移除安全属性。测试 App 使用独立标识；不要与原有钉答同时运行。
+名称含 preview 的包尚未通过 Apple Developer ID 签名及公证，不能当作正式发布版本。macOS 可能阻止打开；仅在确认来源与 SHA256 后，按系统“隐私与安全性”的提示决定是否允许，不要关闭 Gatekeeper 或批量移除安全属性。测试 App 使用独立标识；不要与原有钉小助同时运行。
 
 1. 打开 DMG，将 App 拖到 Applications，再从 Applications 启动。不要直接在只读磁盘映像中长期运行。
-2. 菜单栏出现“钉答”，后台自动启动，首次打开配置页面；不需要 Python、源码或编译工具。
+2. 菜单栏出现“钉小助”，后台自动启动，首次打开配置页面；不需要 Python、源码或编译工具。
 3. 按引导安装 [DWS](https://open.dingtalk.com/dingtalk-dev/wiki)、[Codex CLI](https://github.com/openai/codex#installation-and-setup) 和 Git。CLI 需在 ~/.local/bin、/opt/homebrew/bin 或 /usr/local/bin 等常用位置。依赖检查只证明能找到命令，账号和权限由实际连接结果确认。
 4. 在终端运行 `dws auth login` 和 `codex login`，登录自己的账号。DWS 的企业数据访问可能需要管理员授权；私聊全量监听需要支持相应事件的 DWS 版本（至少 1.0.71）。
 5. 添加自己的本地代码目录，设置监听范围并保存。初始不带任何项目，不监听消息，不学习记忆。
-6. 从“钉答 → 授权辅助功能”完成 macOS 授权。灰色建议只在匹配且空的输入框展示；第一次回车采纳填入，之后发送由你手动操作。
+6. 从“钉小助 → 授权辅助功能”完成 macOS 授权。灰色建议只在匹配且空的输入框展示；第一次回车采纳填入，之后发送由你手动操作。
 
 ## 隐私与退出
 
@@ -21,7 +21,7 @@
 
 本机数据保存在 `~/Library/Application Support/DingCodeAssistant`，退出 App 保留。App 只终止自己启动的后台；检测到已有兼容后台时复用且不负责停止它。老源码版 LaunchAgent 需先通过原项目 `python3 scripts/manage.py uninstall` 停止，保留配置和记录后再迁移，不要两个版本同时运行。
 
-遇到启动失败可从菜单打开后台日志。卸载：先退出钉答，再删除 Applications 中的 App；若不再需要历史，可自行备份后删除上述数据目录。辅助功能权限可在系统设置中移除。
+遇到启动失败可从菜单打开后台日志。卸载：先退出钉小助，再删除 Applications 中的 App；若不再需要历史，可自行备份后删除上述数据目录。辅助功能权限可在系统设置中移除。
 
 ## 开发者构建与正式发布
 
@@ -29,7 +29,7 @@
 uv python install cpython-3.13.12-macos-aarch64-none --install-dir .build/python --no-bin
 .build/python/cpython-3.13.12-macos-aarch64-none/bin/python3 -m venv .build/package-arm64
 .build/package-arm64/bin/python -m pip install -r packaging/requirements.txt
-.build/package-arm64/bin/python scripts/package.py --version 0.3.0-preview.3
+.build/package-arm64/bin/python scripts/package.py --version 0.3.0-preview.4
 ```
 
 构建将冻结 Python 后台、收集 Web 资源和第三方许可、编译 Swift、签名测试包，执行全新状态目录的 HTTP/退出测试与原生后台生命周期测试，再创建 DMG 和 SHA256SUMS。输出 dist，不覆盖开发者正在使用的本机签名版本。

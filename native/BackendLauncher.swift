@@ -33,7 +33,7 @@ final class BackendLauncher {
         probe { compatible,refused in
             if compatible {completion(.success(false));return}
             guard refused else {
-                completion(.failure(self.failure("本地端口已被占用或旧版后台不兼容。请先停止旧后台，再打开钉答；不会终止其他程序。")));return
+                completion(.failure(self.failure("本地端口已被占用或旧版后台不兼容。请先停止旧后台，再打开钉小助；不会终止其他程序。")));return
             }
             do {
                 try FileManager.default.createDirectory(at:self.stateDirectory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])

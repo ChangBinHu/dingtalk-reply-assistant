@@ -90,7 +90,7 @@ final class DesktopAssistant: NSObject {
     var onNavigate: ((ReplyNavigation)->Void)?
 
     func start() {
-        panel.title="钉答 · 任务提醒"
+        panel.title="钉小助 · 任务提醒"
         panel.level = .floating;panel.isOpaque=false;panel.backgroundColor = .clear
         panel.hasShadow=true;panel.hidesOnDeactivate=false;panel.isMovableByWindowBackground=true
         panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
@@ -178,7 +178,7 @@ final class DesktopAssistant: NSObject {
             avatar.working=next.items.contains{$0.status == "analyzing"};root.addSubview(avatar)
         }
         let top=card.bounds.height
-        card.addSubview(label("钉答 · \(items.count) 条提醒",size:14,color:.labelColor,frame:NSRect(x:16,y:top-38,width:155,height:24)))
+        card.addSubview(label("钉小助 · \(items.count) 条提醒",size:14,color:.labelColor,frame:NSRect(x:16,y:top-38,width:155,height:24)))
         let toggle=NSButton(title:collapsed ? "展开" : "收起",target:self,action:#selector(toggle))
         toggle.bezelStyle = .inline;toggle.frame=NSRect(x:278,y:top-36,width:56,height:22)
         card.addSubview(toggle)

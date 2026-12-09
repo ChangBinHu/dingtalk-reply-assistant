@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>钉钉代码助手 · 待你确认</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>钉小助 · 待你确认</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
 <body>
   <aside class="sidebar">
-    <a class="brand" href="/"><span class="brand-icon">D</span><span>钉钉代码助手<small>你的技术回复工作台</small></span></a>
+    <a class="brand" href="/"><span class="brand-icon">D</span><span>钉小助<small>你的技术回复工作台</small></span></a>
     <div class="nav-label">工作空间</div>
     <nav><button id="nav-inbox" class="nav active"><span>◫</span>回复审核 <b id="nav-count">0</b></button><button id="nav-settings" class="nav"><span>⚙</span>项目与监听</button></nav>
     <div class="sidebar-note"><span class="tiny-dot"></span> 由你决定何时发送<p>自动分析代码，草稿留给你审核。每一条回复都需要你的确认。</p></div>
@@ -13,13 +13,13 @@
     <header><div><div class="eyebrow">PERSONAL SUPPORT DESK</div><h1 id="page-title">回复审核</h1><p id="page-subtitle">让代码提供依据，让你掌握最后一句话。</p></div><button id="sample-open" class="secondary">＋ 试运行一个问题</button></header>
     <div id="connection-banner" class="notice" role="status" hidden></div>
     <section id="setup-guide" class="settings-card" hidden>
-      <div class="panel-head"><h2>开始使用钉答</h2><button id="setup-refresh" class="secondary small">重新检查</button></div>
+      <div class="panel-head"><h2>开始使用钉小助</h2><button id="setup-refresh" class="secondary small">重新检查</button></div>
       <p>这是你的私人工作空间。首次安装尚未开启消息监听，请按顺序完成配置。</p>
       <ol>
         <li>安装 <a href="https://open.dingtalk.com/dingtalk-dev/wiki" target="_blank" rel="noreferrer">DWS</a> 与 <a href="https://github.com/openai/codex#installation-and-setup" target="_blank" rel="noreferrer">Codex CLI</a>，并安装 Git。<p id="setup-dependencies" class="muted"></p></li>
         <li>在终端运行 <code>dws auth login</code>、<code>codex login</code>，使用你自己的账号完成登录和所需权限授权。检测到命令不代表账号或权限已就绪。</li>
         <li>在“项目与监听”添加本地代码目录，选择消息范围并保存。问题和选中的代码片段会交给你的 Codex 模型服务。</li>
-        <li>通过菜单栏“钉答 → 授权辅助功能”开启权限，才能在钉钉输入框查看与采纳灰色建议。</li>
+        <li>通过菜单栏“钉小助 → 授权辅助功能”开启权限，才能在钉钉输入框查看与采纳灰色建议。</li>
       </ol>
       <button id="setup-settings" class="primary">配置项目与监听</button>
       <p class="muted">首次回车只采纳填入，发送由你在钉钉手动完成。退出菜单栏 App 会停止它启动的后台；配置与历史保留在本机。</p>

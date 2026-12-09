@@ -10,7 +10,7 @@ from .service import Service
 
 
 def main():
-    parser = argparse.ArgumentParser(description='钉钉代码助手：本地分析、人工审核后发送')
+    parser = argparse.ArgumentParser(description='钉小助：本地分析、人工审核后发送')
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--state-dir', type=Path, default=Path.home()/'Library/Application Support/DingCodeAssistant')
     parser.add_argument('--no-listen', action='store_true', help='只运行本地审核和代码分析，不连接钉钉')

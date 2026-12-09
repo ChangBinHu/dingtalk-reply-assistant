@@ -154,7 +154,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
                         self.desktopAssistant.start()
                         if firstRun {NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765/#setup")!)}
                     case .failure(let error):
-                        let alert=NSAlert();alert.messageText="钉答后台未启动"
+                        let alert=NSAlert();alert.messageText="钉小助后台未启动"
                         alert.informativeText=error.localizedDescription;alert.runModal()
                     }
                 }
@@ -168,9 +168,9 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         }
         if backend == nil {desktopAssistant.start()}
         statusItem = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
-        statusItem.button?.title = "钉答"
+        statusItem.button?.title = "钉小助"
         let menu = NSMenu()
-        for (title, action) in [("查看状态",#selector(showStatus)),("收起当前建议",#selector(hideSuggestion)),("预览灰色建议（不填入）",#selector(togglePreview)),("授权辅助功能",#selector(permission)),("打开审核页面",#selector(openReview)),("安装与配置指南",#selector(openSetup)),("打开后台日志",#selector(openBackendLog)),("退出钉答",#selector(quit))] {
+        for (title, action) in [("查看状态",#selector(showStatus)),("收起当前建议",#selector(hideSuggestion)),("预览灰色建议（不填入）",#selector(togglePreview)),("授权辅助功能",#selector(permission)),("打开审核页面",#selector(openReview)),("安装与配置指南",#selector(openSetup)),("打开后台日志",#selector(openBackendLog)),("退出钉小助",#selector(quit))] {
             let item = NSMenuItem(title:title,action:action,keyEquivalent:"");item.target=self;menu.addItem(item)
         }
         statusItem.menu = menu
@@ -333,7 +333,7 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
     }
     @objc func quit() {NSApp.terminate(nil)}
     @objc func showStatus() {
-        let alert=NSAlert();alert.messageText="钉钉悬浮助手";alert.informativeText=status+"\n灰色建议在匹配的私聊或从提醒进入的群聊显示。采纳只填字，不发送。";alert.runModal()
+        let alert=NSAlert();alert.messageText="钉小助";alert.informativeText=status+"\n灰色建议在匹配的私聊或从提醒进入的群聊显示。采纳只填字，不发送。";alert.runModal()
     }
     func clear(_ reason: String) {
         epoch += 1

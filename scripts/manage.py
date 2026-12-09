@@ -49,7 +49,7 @@ def load_agent(domain):
 
 
 def main():
-    parser=argparse.ArgumentParser(description='管理钉钉代码助手本地后台服务')
+    parser=argparse.ArgumentParser(description='管理钉小助本地后台服务')
     parser.add_argument('action', choices=['install', 'start', 'stop', 'restart', 'status', 'uninstall'])
     args=parser.parse_args()
     if sys.platform != 'darwin':
