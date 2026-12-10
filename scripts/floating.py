@@ -80,7 +80,7 @@ def build():
                 'CFBundleShortVersionString': '0.2.0', 'CFBundleVersion': '3', 'LSUIElement': True,
                 'NSHighResolutionCapable': True, 'LSMinimumSystemVersion': '13.0'}
         (staged/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
-        subprocess.run(['swiftc', str(ROOT/'native/Policy.swift'), str(ROOT/'native/FloatingAssistant.swift'),str(ROOT/'native/DesktopAssistant.swift'),str(ROOT/'native/BackendLauncher.swift'),'-o',str(binary)],check=True)
+        subprocess.run(['swiftc', str(ROOT/'native/Policy.swift'), str(ROOT/'native/MousePassthrough.swift'), str(ROOT/'native/FloatingAssistant.swift'),str(ROOT/'native/DesktopAssistant.swift'),str(ROOT/'native/BackendLauncher.swift'),'-o',str(binary)],check=True)
         subprocess.run(['codesign','--force','--sign',identity['fingerprint'],'--keychain',identity['keychain'],
                         '--requirements','='+requirement,'--timestamp=none',str(staged)],check=True)
         subprocess.run(['codesign','--verify','--strict','-R','='+requirement.split('=>',1)[1],str(staged)],check=True)
@@ -123,6 +123,8 @@ def main():
         with tempfile.TemporaryDirectory() as temp:
             test = str(Path(temp)/'policy-tests')
             subprocess.run(['swiftc', str(ROOT/'native/Policy.swift'), str(ROOT/'native/PolicyTests.swift'), '-o', test], check=True)
+            subprocess.run([test], check=True)
+            subprocess.run(['swiftc', str(ROOT/'native/MousePassthrough.swift'), str(ROOT/'native/MousePassthroughTests.swift'), '-o', test], check=True)
             subprocess.run([test], check=True)
 
 

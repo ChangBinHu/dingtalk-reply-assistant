@@ -174,7 +174,7 @@ def build(args):
         shutil.copyfile(ROOT/'docs/distribution.md',resources/'安装说明.md')
         binary=macos/'DingCodeFloating'
         run('swiftc','-O','-target',f'{arch}-apple-macosx{minimum}',
-            *[ROOT/'native'/name for name in ('Policy.swift','BackendLauncher.swift','FloatingAssistant.swift','DesktopAssistant.swift')],'-o',binary)
+            *[ROOT/'native'/name for name in ('Policy.swift','MousePassthrough.swift','BackendLauncher.swift','FloatingAssistant.swift','DesktopAssistant.swift')],'-o',binary)
         info={'CFBundleIdentifier':'local.dingcode.floating' if args.release else 'local.dingcode.preview',
               'CFBundleIconFile':'AppIcon.icns',
               'CFBundleName':'钉小助' if args.release else '钉小助测试版','CFBundleDisplayName':'钉小助' if args.release else '钉小助测试版',

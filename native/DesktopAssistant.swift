@@ -3,6 +3,7 @@ import AppKit
 private struct ActivityFeed: Decodable {
     let enabled: Bool
     let show_avatar: Bool
+    let animate_avatar: Bool?
     let total: Int
     let items: [ActivityItem]
 }
@@ -22,6 +23,34 @@ private struct ActivityItem: Decodable {
 // Original vector mascot: no remote assets or additional permissions.
 private class AssistantAvatar: NSView {
     var working = false
+    var attention = false
+    private var animationEnabled = true
+    private var clock: Timer?
+    private var readyKeys: Set<String>?
+    private var bounceUntil: TimeInterval = 0
+    private var moving: Bool { animationEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    func configure(animations: Bool, working: Bool, attention: Bool, ready: Set<String>) {
+        self.animationEnabled=animations;self.working=working;self.attention=attention
+        if let previous=readyKeys, !ready.subtracting(previous).isEmpty {
+            bounceUntil=ProcessInfo.processInfo.systemUptime+1.2
+        }
+        readyKeys=ready
+        syncTimer();needsDisplay=true
+    }
+    func suspendAnimation() {clock?.invalidate();clock=nil}
+    private func syncTimer() {
+        let enabled=moving && window != nil && !isHidden
+        if enabled && clock == nil {
+            clock=Timer.scheduledTimer(withTimeInterval:1.0/12,repeats:true) { [weak self] _ in
+                guard let self=self else {return}
+                if !self.moving || self.window == nil {self.syncTimer();return}
+                if self.window?.isVisible == true {self.needsDisplay=true}
+            }
+        } else if !enabled {clock?.invalidate();clock=nil}
+    }
+    override func viewDidMoveToWindow() {super.viewDidMoveToWindow();syncTimer()}
+    deinit {clock?.invalidate()}
+
     var onDoubleClick: (() -> Void)? = {
         NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765")!)
     }
@@ -32,20 +61,58 @@ private class AssistantAvatar: NSView {
         func shape(_ rect: NSRect, _ radius: CGFloat, _ color: NSColor) {
             color.setFill();NSBezierPath(roundedRect:rect,xRadius:radius,yRadius:radius).fill()
         }
-        shape(NSRect(x:18,y:3,width:13,height:12),4,.systemBlue)
-        shape(NSRect(x:39,y:3,width:13,height:12),4,.systemBlue)
-        shape(NSRect(x:13,y:12,width:44,height:28),10,.systemBlue)
-        shape(NSRect(x:5,y:18,width:10,height:20),5,.systemTeal)
-        shape(NSRect(x:55,y:18,width:10,height:20),5,.systemTeal)
-        shape(NSRect(x:6,y:34,width:58,height:39),14,.systemBlue)
+        let time=ProcessInfo.processInfo.systemUptime
+        let phase=moving ? time : 0
+        let pointer=window.map {convert($0.convertPoint(fromScreen:NSEvent.mouseLocation),from:nil)} ?? NSPoint(x:-1,y:-1)
+        let hover=AvatarHoverPose(point:pointer,enabled:moving)
+        let pulse=moving ? 0.7+0.3*sin(phase*(hover.active ? 6 : working ? 5 : 2)) : 1
+        let bounce=moving && bounceUntil>time ? abs(sin((bounceUntil-time)*9))*2 : 0
+        if working && moving {
+            let thinking=AvatarThinkingPulse(time:phase,reducedMotion:false)
+            NSColor.systemOrange.withAlphaComponent(thinking.alpha*0.45).setFill()
+            NSBezierPath(ovalIn:thinking.halo).fill()
+            NSColor.systemOrange.withAlphaComponent(thinking.alpha).setStroke()
+            let ring=NSBezierPath(ovalIn:thinking.halo.insetBy(dx:1,dy:1))
+            ring.lineWidth=1.5;ring.stroke()
+        }
+        for (index,part) in AssistantMouseRegions.avatarShapes.enumerated() {
+            let color: NSColor = index == 3 || index == 4 || index == 6 ? .systemTeal :
+                index == 7 ? (working ? NSColor.systemOrange : attention ? NSColor.systemOrange : NSColor.systemMint).withAlphaComponent(working ? 1 : pulse) : .systemBlue
+            if hover.active && (index == 3 || index == 4) {
+                // Clip to the fixed arm silhouette; mouse geometry never changes.
+                shape(part.0,part.1,NSColor.systemTeal.blended(withFraction:0.3,of:.systemBlue) ?? .systemTeal)
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(roundedRect:part.0,xRadius:part.1,yRadius:part.1).addClip()
+                shape(avatarArmFrame(part.0,time:phase,active:true,right:index == 4),4,.cyan)
+                NSGraphicsContext.restoreGraphicsState()
+            } else {
+                shape(part.0,part.1,color)
+            }
+        }
+        if working {
+            shape(NSRect(x:33,y:79,width:3,height:3),1.5,.yellow)
+        }
         shape(NSRect(x:14,y:42,width:42,height:24),8,NSColor(calibratedRed:0.07,green:0.16,blue:0.31,alpha:1))
-        shape(NSRect(x:22,y:53,width:7,height:5),2,.cyan)
-        shape(NSRect(x:41,y:53,width:7,height:5),2,.cyan)
-        shape(NSRect(x:30,y:46,width:10,height:2),1,.systemTeal)
-        shape(NSRect(x:32,y:73,width:5,height:6),2,.systemTeal)
-        shape(NSRect(x:30,y:78,width:9,height:6),4,working ? .systemOrange : .systemMint)
+        let blink=moving && phase.truncatingRemainder(dividingBy:5)<0.18
+        let eyeHeight: CGFloat=blink ? 1 : 5
+        let glance: CGFloat=hover.active ? hover.eyeOffset.x : moving && working ? sin(phase*2)*2 : 0
+        let lift: CGFloat=hover.active ? hover.eyeOffset.y+1 : 0
+        shape(NSRect(x:22+glance,y:53+lift+bounce,width:7,height:eyeHeight),2,.cyan)
+        shape(NSRect(x:41+glance,y:53+lift+bounce,width:7,height:eyeHeight),2,.cyan)
+        if hover.active {
+            NSColor.systemTeal.setStroke()
+            let smile=NSBezierPath();smile.lineWidth=2;smile.lineCapStyle = .round
+            smile.move(to:NSPoint(x:29,y:48+bounce))
+            smile.curve(to:NSPoint(x:41,y:48+bounce),controlPoint1:NSPoint(x:32,y:43+bounce),controlPoint2:NSPoint(x:38,y:43+bounce))
+            smile.stroke()
+        } else {
+            shape(NSRect(x:30,y:46+bounce,width:10,height:2),1,.systemTeal)
+        }
+        if moving {
+            shape(NSRect(x:22,y:13,width:26,height:2),1,NSColor.cyan.withAlphaComponent(0.25+0.2*sin(phase*2)))
+        }
         let mark=NSAttributedString(string:"›_",attributes:[.font:NSFont.monospacedSystemFont(ofSize:15,weight:.bold),.foregroundColor:NSColor.white])
-        mark.draw(at:NSPoint(x:25,y:17))
+        mark.draw(at:NSPoint(x:25,y:17+bounce))
     }
 }
 
@@ -80,6 +147,8 @@ private final class ActivityDocument: NSView {
 final class DesktopAssistant: NSObject {
     private let panel=SuggestionPanel(contentRect:NSRect(x:0,y:0,width:350,height:300),
         styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+    private let avatarView=AssistantAvatar(frame:NSRect(x:0,y:0,width:70,height:88))
+    private var mousePassthrough: AssistantMousePassthrough?
     private var timer: Timer?
     private var busy=false
     private var navigating=false
@@ -108,6 +177,7 @@ final class DesktopAssistant: NSObject {
     var onNavigate: ((ReplyNavigation)->Void)?
 
     func start() {
+        mousePassthrough=AssistantMousePassthrough(window:panel)
         panel.title="钉小助 · 任务提醒"
         panel.level = .floating;panel.isOpaque=false;panel.backgroundColor = .clear
         panel.hasShadow=true;panel.hidesOnDeactivate=false;panel.isMovableByWindowBackground=true
@@ -128,10 +198,10 @@ final class DesktopAssistant: NSObject {
                 guard let self=self else {return};self.busy=false
                 guard (response as? HTTPURLResponse)?.statusCode == 200,
                       let data=data,data.count<10_000_000,let next=try? JSONDecoder().decode(ActivityFeed.self,from:data) else {
-                    self.panel.orderOut(nil);self.signature=Data();self.viewedTracker=ViewedReminderTracker();return
+                    self.avatarView.suspendAnimation();self.panel.orderOut(nil);self.signature=Data();self.viewedTracker=ViewedReminderTracker();return
                 }
                 self.feed=next
-                guard next.enabled else {self.panel.orderOut(nil);self.signature=Data();self.viewedTracker=ViewedReminderTracker();return}
+                guard next.enabled else {self.avatarView.suspendAnimation();self.panel.orderOut(nil);self.signature=Data();self.viewedTracker=ViewedReminderTracker();return}
                 let readChanged=self.observeViewed(next)
                 if data != self.signature || !self.panel.isVisible || readChanged {
                     self.signature=data;self.render(next)
@@ -185,6 +255,10 @@ final class DesktopAssistant: NSObject {
     }
     private func render(_ next: ActivityFeed) {
         let items=next.items.filter {!visibility.isHidden($0.id)}
+        avatarView.configure(animations:next.animate_avatar ?? true,
+            working:items.contains {$0.status == "analyzing"},
+            attention:items.contains {$0.phase == "需要介入"},
+            ready:Set(items.filter {$0.status == "review"}.map {$0.id+":"+String($0.version)}))
         reportReminderState("render",visibleCount:items.count)
         let hiddenCount=next.items.filter {visibility.hidden.contains($0.id) && !visibility.viewed.contains($0.id)}.count
         let rows=collapsed ? 0 : min(3,items.count)
@@ -193,7 +267,7 @@ final class DesktopAssistant: NSObject {
         if let scroll=listScroll {savedScroll=scroll.contentView.bounds.origin.y}
         listScroll=nil
         if items.isEmpty {
-            guard next.show_avatar else {panel.orderOut(nil);return}
+            guard next.show_avatar else {avatarView.suspendAnimation();panel.orderOut(nil);return}
             var origin=compact ? panel.frame.origin : NSPoint(x:panel.frame.minX+265,y:panel.frame.maxY-88)
             let screen=NSScreen.screens.first(where:{$0.visibleFrame.intersects(panel.frame)}) ?? NSScreen.main
             if let frame=screen?.visibleFrame {
@@ -202,7 +276,8 @@ final class DesktopAssistant: NSObject {
             }
             compact=true
             panel.setFrame(NSRect(origin:origin,size:NSSize(width:70,height:88)),display:true)
-            let avatar=AssistantAvatar(frame:NSRect(x:0,y:0,width:70,height:88))
+            let avatar=avatarView
+            avatar.frame=NSRect(x:0,y:0,width:70,height:88)
             avatar.toolTip="双击打开管理后台；拖动可移动"
             let menu=NSMenu()
             if hiddenCount>0 {
@@ -210,7 +285,9 @@ final class DesktopAssistant: NSObject {
                 restore.target=self;menu.addItem(restore)
             }
             avatar.menu=menu
-            panel.contentView=avatar;panel.hasShadow=false;panel.orderFrontRegardless()
+            panel.contentView=avatar;panel.hasShadow=false
+            mousePassthrough?.regions=AssistantMouseRegions(avatar:avatar.frame,card:nil)
+            panel.orderFrontRegardless()
             return
         }
         var origin=panel.frame.origin
@@ -228,9 +305,10 @@ final class DesktopAssistant: NSObject {
         card.wantsLayer=true;card.layer?.cornerRadius=20;card.layer?.masksToBounds=true
         root.addSubview(card)
         if next.show_avatar {
-            let avatar=AssistantAvatar(frame:NSRect(x:265,y:height-88,width:70,height:86))
+            let avatar=avatarView
+            avatar.frame=NSRect(x:265,y:height-88,width:70,height:86)
             avatar.toolTip="双击打开管理后台；拖动可移动"
-            avatar.working=next.items.contains{$0.status == "analyzing"};root.addSubview(avatar)
+            root.addSubview(avatar)
         }
         let top=card.bounds.height
         card.addSubview(label("钉小助 · \(items.count) 条提醒",size:14,color:.labelColor,frame:NSRect(x:16,y:top-38,width:155,height:24)))
@@ -280,6 +358,8 @@ final class DesktopAssistant: NSObject {
             scroll.reflectScrolledClipView(scroll.contentView)
         }
         panel.contentView=root
+        mousePassthrough?.regions=AssistantMouseRegions(
+            avatar:next.show_avatar ? NSRect(x:265,y:height-88,width:70,height:86) : nil,card:card.frame)
         panel.orderFrontRegardless()
     }
     private func roundButton(symbol: String, label: String, frame: NSRect, action: Selector) -> NSButton {
