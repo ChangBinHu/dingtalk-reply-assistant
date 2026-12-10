@@ -57,3 +57,73 @@ class ImportTests(unittest.TestCase):
             self.assertEqual(kb.job('p')['status'],'complete')
             self.assertEqual(kb.job('p')['pages'],2)
             self.assertEqual(kb.stats('p')['count'],1)
+
+    def test_transient_retries_same_cursor_then_completes(self):
+        from assistant_app.knowledge_import import HistoryReadError
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db');calls=[]
+            def reader(*args):
+                calls.append(args[-1])
+                if len(calls)<3:raise HistoryReadError('network','网络暂时不可用',True)
+                return dict(messages=[dict(key='1',target='c',text='接口规则：必须携带订单号查询退款结果。')],has_more=False,cursor='')
+            imp=KnowledgeImport(kb,reader,retry_delays=(0,0),page_delay=0)
+            imp.start('p','2020-01-01');imp.thread.join(3)
+            self.assertEqual(calls,['0','0','0'])
+            self.assertEqual(kb.job('p')['status'],'complete')
+            self.assertEqual(kb.job('p')['scanned'],1)
+            self.assertEqual(kb.stats('p')['count'],1)
+            self.assertEqual(kb.job('p')['retry_attempt'],0)
+
+    def test_permanent_error_stops_without_retry_and_exhaustion_keeps_cursor(self):
+        from assistant_app.knowledge_import import HistoryReadError
+        for retryable,expected in [(False,1),(True,3)]:
+            with tempfile.TemporaryDirectory() as tmp:
+                kb=ChatKnowledge(Path(tmp)/'kb.db');calls=[]
+                def reader(*args):
+                    calls.append(args[-1]);raise HistoryReadError('test','可展示错误',retryable)
+                imp=KnowledgeImport(kb,reader,retry_delays=(0,0),page_delay=0)
+                imp.start('p','2020-01-01');imp.thread.join(3)
+                self.assertEqual(len(calls),expected)
+                self.assertEqual(kb.job('p')['status'],'failed')
+                self.assertEqual(kb.job('p')['cursor'],'0')
+
+    def test_pause_interrupts_retry_wait_and_resume_deduplicates(self):
+        import time
+        from assistant_app.knowledge_import import HistoryReadError
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db')
+            def reader(*args):raise HistoryReadError('rate_limit','请求过于频繁',True,60)
+            imp=KnowledgeImport(kb,reader,retry_delays=(2,),page_delay=0)
+            imp.start('p','2020-01-01')
+            for _ in range(100):
+                if kb.job('p').get('retry_attempt'):break
+                time.sleep(.01)
+            job=kb.job('p')
+            self.assertGreater(job['next_retry_at'],time.time()+50)
+            imp.pause();imp.thread.join(1)
+            self.assertFalse(imp.thread.is_alive())
+            self.assertEqual(kb.job('p')['status'],'paused')
+            self.assertEqual(kb.job('p')['cursor'],'0')
+            imp.reader=lambda *args:dict(messages=[],has_more=False,cursor='')
+            imp.start('p',resume=True);imp.thread.join(1)
+            self.assertEqual(kb.job('p')['status'],'complete')
+
+    def test_reader_error_categories_do_not_expose_cli_payload(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from assistant_app.knowledge_import import read_page,HistoryReadError
+        for payload,category,retry in [
+            ({'success':False,'error':{'code':'Unauthorized','message':'secret-token'}},'auth',False),
+            ({'success':False,'error':{'code':'Forbidden'}},'permission',False),
+            ({'success':False,'error':{'code':'InvalidArgument'}},'invalid_request',False),
+            ({'success':False,'error':{'status':429,'headers':{'Retry-After':'20'}}},'rate_limit',True),
+            ({'success':False,'error':{'status':503}},'server',True),
+            ({'success':False,'error':{'code':'unknown','message':'secret-token'}},'unknown',True)]:
+            with patch('assistant_app.knowledge_import.subprocess.run',return_value=SimpleNamespace(returncode=1,stdout=json.dumps(payload),stderr='secret-token')):
+                with self.assertRaises(HistoryReadError) as caught:read_page('p','s','e','0')
+                error=caught.exception
+                self.assertEqual(error.category,category)
+                self.assertEqual(error.retryable,retry)
+                self.assertNotIn('secret-token',str(error))
+                if category=='rate_limit':self.assertEqual(error.retry_after,20)
