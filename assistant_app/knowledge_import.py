@@ -85,6 +85,7 @@ def read_page(profile,start,end,cursor):
     if not isinstance(batches,list) or type(value.get('hasMore')) is not bool:
         raise ValueError('历史结果缺少完整性信息，未完成导入')
     messages=[]
+    skipped_no_text=0
     for batch in batches:
         if not isinstance(batch,dict) or not isinstance(batch.get('messages'),list):
             raise ValueError('历史消息列表格式无效')
@@ -94,14 +95,21 @@ def read_page(profile,start,end,cursor):
             cid=message.get('conversationId') or batch.get('openConversationId')
             mid=message.get('messageId') or message.get('openMessageId')
             text=message.get('text')
-            if not cid or not mid or not isinstance(text,str):
-                raise ValueError('历史消息缺少来源或文本投影，未完成导入')
+            if not cid or not mid:
+                raise ValueError('历史消息缺少来源，进度已保留')
+            # DWS may return valid message identities with a null text projection.
+            # Do not turn one unreadable record into a permanently blocked page.
+            if text is None:
+                skipped_no_text+=1
+                continue
+            if not isinstance(text,str):
+                raise ValueError('历史消息文本格式无效，进度已保留')
             messages.append(dict(key=str(mid),target=str(cid),kind='private' if batch.get('singleChat') else 'group',
                 sender=message.get('sender',''),text=text,timestamp=message.get('createTime','')))
     cursor=value.get('nextCursor')
     if value['hasMore'] and (cursor is None or not str(cursor)):
         raise ValueError('历史结果缺少下一页游标，未完成导入')
-    return dict(messages=messages,has_more=value['hasMore'],cursor=str(cursor) if cursor is not None else '')
+    return dict(messages=messages,skipped_no_text=skipped_no_text,has_more=value['hasMore'],cursor=str(cursor) if cursor is not None else '')
 
 
 class KnowledgeImport:
@@ -167,7 +175,8 @@ class KnowledgeImport:
                     result=self.knowledge.ingest(dict(message,profile=profile))
                     counts['duplicates' if result=='duplicate' else result]+=1
                 if cancel.is_set():break
-                seen.add(job['cursor']);job['pages']+=1;job['scanned']+=len(page['messages'])
+                seen.add(job['cursor']);job['pages']+=1;job['scanned']+=len(page['messages'])+page.get('skipped_no_text',0)
+                job['skipped_no_text']=job.get('skipped_no_text',0)+page.get('skipped_no_text',0)
                 for key,n in counts.items():job[key]+=n
                 if not page['has_more']:
                     job['status']='complete';self.knowledge.save_job(profile,job);return

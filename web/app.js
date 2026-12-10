@@ -248,7 +248,7 @@ async function renderKnowledge(){
   const j=data.job, names={idle:'尚未初始化',running:'导入中',paused:'已暂停，可继续',failed:'导入未完成，可重试',complete:'已完成所选范围内接口返回的数据'};
   const retrySeconds=Math.max(0,Math.ceil((j.next_retry_at||0)-Date.now()/1000));
   const retry=j.status==='running'&&j.next_retry_at ? '正在重试 '+j.retry_attempt+'/'+j.retry_limit+(retrySeconds ? '，约 '+retrySeconds+' 秒后重试当前页' : '，正在重新读取当前页') : '';
-  $('knowledge-progress').textContent=(retry||names[j.status]||j.status)+'；已扫描 '+(j.scanned||0)+' 条，保存 '+(j.stored||0)+' 条，过滤 '+(j.filtered||0)+' 条，重复 '+(j.duplicates||0)+' 条。'+(j.error||'');
+  $('knowledge-progress').textContent=(retry||names[j.status]||j.status)+'；已扫描 '+(j.scanned||0)+' 条，保存 '+(j.stored||0)+' 条，过滤 '+(j.filtered||0)+' 条，重复 '+(j.duplicates||0)+' 条，无可读正文跳过 '+(j.skipped_no_text||0)+' 条。'+(j.error||'');
   $('knowledge-init').disabled=j.status==='running';
   $('knowledge-pause').disabled=j.status!=='running';
   $('knowledge-resume').disabled=!['paused','failed'].includes(j.status);

@@ -127,3 +127,43 @@ class ImportTests(unittest.TestCase):
                 self.assertEqual(error.retryable,retry)
                 self.assertNotIn('secret-token',str(error))
                 if category=='rate_limit':self.assertEqual(error.retry_after,20)
+
+    def test_null_text_is_counted_and_valid_messages_survive(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from assistant_app.knowledge_import import read_page
+        batch=dict(openConversationId='chat',singleChat=True,messages=[
+            dict(messageId='empty',text=None,content=''),
+            dict(messageId='good',text='接口规则：退款必须提供订单号。')])
+        payload=dict(success=True,result=dict(conversationMessagesList=[batch],hasMore=True,nextCursor='next'))
+        with patch('assistant_app.knowledge_import.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(payload))):
+            page=read_page('p','s','e','0')
+        self.assertEqual([m['key'] for m in page['messages']],['good'])
+        self.assertEqual(page['skipped_no_text'],1)
+        self.assertEqual(page['cursor'],'next')
+
+    def test_missing_source_still_stops_import(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from assistant_app.knowledge_import import read_page
+        payload=dict(success=True,result=dict(conversationMessagesList=[dict(messages=[dict(text=None)])],hasMore=False))
+        with patch('assistant_app.knowledge_import.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(payload))):
+            with self.assertRaises(ValueError):read_page('p','s','e','0')
+
+    def test_page_with_only_unreadable_text_advances_with_separate_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db');calls=[]
+            def reader(profile,start,end,cursor):
+                calls.append(cursor)
+                if cursor=='0':return dict(messages=[],skipped_no_text=2,has_more=True,cursor='next')
+                return dict(messages=[dict(key='one',target='c',text='接口规则：退款必须提供订单号。')],has_more=False,cursor='')
+            imp=KnowledgeImport(kb,reader,page_delay=0)
+            imp.start('p','2020-01-01');imp.thread.join(3)
+            job=kb.job('p')
+            self.assertEqual(job['status'],'complete')
+            self.assertEqual(calls,['0','next'])
+            self.assertEqual(job['scanned'],3)
+            self.assertEqual(job['skipped_no_text'],2)
+            self.assertEqual(job['stored'],1)
