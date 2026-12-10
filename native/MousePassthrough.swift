@@ -1,8 +1,24 @@
 import AppKit
 
+// Row frames use the flipped reminder document coordinate system.
+func reminderCloseFrame(row:NSRect) -> NSRect {
+    NSRect(x:row.minX,y:row.minY-10,width:20,height:20)
+}
+
+struct AssistantHitShape {
+    let rect:NSRect
+    let radius:CGFloat
+    var clip:NSRect? = nil
+    func contains(_ point:NSPoint) -> Bool {
+        if let clip=clip,!clip.contains(point) {return false}
+        return NSBezierPath(roundedRect:rect,xRadius:radius,yRadius:radius).contains(point)
+    }
+}
+
 struct AssistantMouseRegions {
     let avatar: NSRect?
     let card: NSRect?
+    var shapes:[AssistantHitShape] = []
 
     // These are also used to paint the mascot, keeping the hit region identical
     // to its visible silhouette (including the gaps between arms and feet).
@@ -18,6 +34,7 @@ struct AssistantMouseRegions {
     ]
 
     func contains(_ point: NSPoint) -> Bool {
+        if shapes.contains(where:{$0.contains(point)}) {return true}
         if let card=card, NSBezierPath(roundedRect:card,xRadius:20,yRadius:20).contains(point) {return true}
         guard let avatar=avatar, avatar.contains(point) else {return false}
         let local=NSPoint(x:point.x-avatar.minX,y:point.y-avatar.minY)
@@ -32,6 +49,7 @@ struct AssistantMouseRegions {
 final class AssistantMousePassthrough {
     private weak var window: NSWindow?
     var regions=AssistantMouseRegions(avatar:nil,card:nil) {didSet {update()}}
+    var regionProvider:(()->AssistantMouseRegions)?
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var timer: Timer?
@@ -54,7 +72,7 @@ final class AssistantMousePassthrough {
         // Never change ownership during a drag or between mouse-down and mouse-up.
         guard NSEvent.pressedMouseButtons == 0 else {return}
         let point=window.convertPoint(fromScreen:NSEvent.mouseLocation)
-        let ignore = !regions.contains(point)
+        let ignore = !(regionProvider?() ?? regions).contains(point)
         if window.ignoresMouseEvents != ignore {window.ignoresMouseEvents=ignore}
     }
 

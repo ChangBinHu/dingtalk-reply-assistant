@@ -119,21 +119,36 @@ private class AssistantAvatar: NSView {
 // One accessible button per task; text and whitespace share the same hit target.
 private final class ActivityRow: NSButton {
     private var hovered=false
+    weak var closeButton:NSButton?
     override var mouseDownCanMoveWindow: Bool {false}
     override func hitTest(_ point: NSPoint) -> NSView? {
-        super.hitTest(point) == nil ? nil : self
+        guard let hit=super.hitTest(point) else {return nil}
+        if let button=hit as? NSButton,button !== self {return button}
+        return self
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas {removeTrackingArea(area)}
         addTrackingArea(NSTrackingArea(rect:bounds,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect],owner:self))
     }
-    override func mouseEntered(with event: NSEvent) {hovered=true;needsDisplay=true}
-    override func mouseExited(with event: NSEvent) {hovered=false;needsDisplay=true}
+    func updateHoverState() {
+        guard let window=window else {return}
+        let point=window.convertPoint(fromScreen:NSEvent.mouseLocation)
+        let local=convert(point,from:nil)
+        let onRow=NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:42,yRadius:42).contains(local)
+        let onClose=closeButton.map {button in
+            NSBezierPath(ovalIn:button.bounds).contains(button.convert(point,from:nil))
+        } ?? false
+        let active=onRow || onClose
+        if hovered != active {hovered=active;needsDisplay=true}
+        closeButton?.isHidden = !active
+    }
+    override func mouseEntered(with event: NSEvent) {updateHoverState()}
+    override func mouseExited(with event: NSEvent) {updateHoverState()}
     override func resetCursorRects() {addCursorRect(bounds,cursor:.pointingHand)}
     override func draw(_ dirtyRect: NSRect) {
         let path=NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:42,yRadius:42)
-        NSColor.controlBackgroundColor.withAlphaComponent(isHighlighted ? 0.85 : hovered ? 0.72 : 0.5).setFill()
+        NSColor.controlBackgroundColor.withAlphaComponent(isHighlighted ? 0.85 : hovered ? 0.9 : 0.8).setFill()
         path.fill()
         if hovered {
             NSColor.controlAccentColor.withAlphaComponent(0.35).setStroke();path.lineWidth=1;path.stroke()
@@ -158,7 +173,12 @@ final class DesktopAssistant: NSObject {
     private var feed: ActivityFeed?
     private var listScroll: NSScrollView?
     private var savedScroll: CGFloat=0
+    private var activityRows:[ActivityRow]=[]
+    private var toolbarFrame:NSRect?
     private var compact=false
+    private let interactionPreview=CommandLine.arguments.contains("--preview-reminders")
+    private var previewDoubleClicks=0
+    private var previewRowClicks=0
     private var visibility:ReminderVisibility = {
         let defaults=UserDefaults.standard
         let legacy=defaults.dictionary(forKey:"hiddenActivityVersions") ?? [:]
@@ -166,6 +186,7 @@ final class DesktopAssistant: NSObject {
             hidden:Set(defaults.stringArray(forKey:"hiddenActivityIDs") ?? []).union(legacy.keys))
     }()
     private func saveVisibility() {
+        guard !interactionPreview else {return}
         UserDefaults.standard.set(Array(visibility.viewed),forKey:"viewedActivityIDs")
         UserDefaults.standard.set(Array(visibility.hidden),forKey:"hiddenActivityIDs")
         UserDefaults.standard.removeObject(forKey:"hiddenActivityVersions")
@@ -178,6 +199,7 @@ final class DesktopAssistant: NSObject {
 
     func start() {
         mousePassthrough=AssistantMousePassthrough(window:panel)
+        mousePassthrough?.regionProvider = {[weak self] in self?.interactiveRegions() ?? AssistantMouseRegions(avatar:nil,card:nil)}
         panel.title="钉小助 · 任务提醒"
         panel.level = .floating;panel.isOpaque=false;panel.backgroundColor = .clear
         panel.hasShadow=true;panel.hidesOnDeactivate=false;panel.isMovableByWindowBackground=true
@@ -185,11 +207,27 @@ final class DesktopAssistant: NSObject {
         if !panel.setFrameUsingName("DingCodeActivity") {
             if let frame=NSScreen.main?.visibleFrame {panel.setFrameOrigin(NSPoint(x:frame.maxX-370,y:frame.minY+30))}
         }
-        panel.setFrameAutosaveName("DingCodeActivity")
+        if !interactionPreview {panel.setFrameAutosaveName("DingCodeActivity")}
+        if interactionPreview {
+            collapsed=false;visibility=ReminderVisibility()
+            avatarView.onDoubleClick = {[weak self] in
+                self?.previewDoubleClicks += 1
+                NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765")!)
+            }
+        }
         timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true) {[weak self] _ in self?.refresh()}
         refresh()
     }
     private func refresh() {
+        if interactionPreview {
+            if feed == nil {
+                let items=(1...5).map {i in ActivityItem(id:"preview-\(i)",version:1,sender:"演示提醒 \(i)",kind:i%2 == 0 ? "group":"private",phase:"仅供交互验证",status:"review",detail:"这是一条临时演示提醒。滚动可查看第4、5条；点击不会打开钉钉或发送消息。",text:"",target:"",profile:"")}
+                let next=ActivityFeed(enabled:true,show_avatar:true,animate_avatar:true,total:5,items:items)
+                feed=next;render(next)
+            }
+            reportReminderState("preview",visibleCount:feed?.items.filter {!visibility.isHidden($0.id)}.count ?? 0)
+            return
+        }
         guard !busy else {return};busy=true
         var request=URLRequest(url:URL(string:"http://127.0.0.1:8765/api/activity")!)
         request.timeoutInterval=3
@@ -234,13 +272,22 @@ final class DesktopAssistant: NSObject {
     private var lastReminderAction="none"
     private var reminderActionCount=0
     private func reportReminderState(_ event: String, visibleCount: Int) {
-        let value: [String:Any] = ["event":event,"lastAction":lastReminderAction,
+        var value: [String:Any] = ["event":event,"lastAction":lastReminderAction,
             "actionCount":reminderActionCount,"visibleCount":visibleCount,
             "hiddenCount":visibility.hidden.count,"viewedCount":visibility.viewed.count,"time":Date().timeIntervalSince1970]
+        if interactionPreview {
+            value["preview"]=true;value["doubleClicks"]=previewDoubleClicks;value["rowClicks"]=previewRowClicks
+            value["windowX"]=panel.frame.minX;value["windowY"]=panel.frame.minY
+            value["scrollOffset"]=listScroll?.contentView.bounds.origin.y ?? 0
+            value["ignoresMouseEvents"]=panel.ignoresMouseEvents
+            let point=panel.convertPoint(fromScreen:NSEvent.mouseLocation)
+            value["pointerInsideWindow"]=NSRect(origin:.zero,size:panel.frame.size).contains(point)
+            value["pointerHitsVisibleShape"]=interactiveRegions().contains(point)
+        }
         let directory=FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/DingCodeAssistant")
         guard let data=try? JSONSerialization.data(withJSONObject:value) else {return}
-        try? data.write(to:directory.appendingPathComponent("reminder-diagnostics.json"),options:.atomic)
+        try? data.write(to:directory.appendingPathComponent(interactionPreview ? "reminder-preview-diagnostics.json" : "reminder-diagnostics.json"),options:.atomic)
     }
     private func label(_ text: String, size: CGFloat, color: NSColor, frame: NSRect) -> NSView {
         let label=NSTextField(wrappingLabelWithString:text)
@@ -253,6 +300,25 @@ final class DesktopAssistant: NSObject {
         clip.toolTip=text
         return clip
     }
+    private func interactiveRegions() -> AssistantMouseRegions {
+        if compact {return AssistantMouseRegions(avatar:avatarView.frame,card:nil)}
+        var shapes:[AssistantHitShape]=[]
+        if let toolbar=toolbarFrame {shapes.append(AssistantHitShape(rect:toolbar,radius:16))}
+        if let scroll=listScroll {
+            let viewport=scroll.contentView.convert(scroll.contentView.bounds,to:nil)
+            for row in activityRows {
+                row.updateHoverState()
+                if let close=row.closeButton,!close.isHidden {
+                    shapes.append(AssistantHitShape(rect:close.convert(close.bounds,to:nil),radius:10,clip:viewport))
+                }
+                shapes.append(AssistantHitShape(rect:row.convert(row.bounds.insetBy(dx:1,dy:1),to:nil),radius:42,clip:viewport))
+            }
+            if let scroller=scroll.verticalScroller,!scroller.isHidden,scroller.alphaValue>0 {
+                shapes.append(AssistantHitShape(rect:scroller.convert(scroller.bounds,to:nil),radius:4,clip:viewport))
+            }
+        }
+        return AssistantMouseRegions(avatar:feed?.show_avatar == true ? avatarView.frame : nil,card:nil,shapes:shapes)
+    }
     private func render(_ next: ActivityFeed) {
         let items=next.items.filter {!visibility.isHidden($0.id)}
         avatarView.configure(animations:next.animate_avatar ?? true,
@@ -263,9 +329,9 @@ final class DesktopAssistant: NSObject {
         let hiddenCount=next.items.filter {visibility.hidden.contains($0.id) && !visibility.viewed.contains($0.id)}.count
         let rows=collapsed ? 0 : min(3,items.count)
         let avatarHeight: CGFloat=next.show_avatar ? 88 : 0
-        let height=CGFloat(rows)*110+64+avatarHeight
+        let height=CGFloat(rows)*110+44+avatarHeight
         if let scroll=listScroll {savedScroll=scroll.contentView.bounds.origin.y}
-        listScroll=nil
+        listScroll=nil;activityRows=[];toolbarFrame=nil
         if items.isEmpty {
             guard next.show_avatar else {avatarView.suspendAnimation();panel.orderOut(nil);return}
             var origin=compact ? panel.frame.origin : NSPoint(x:panel.frame.minX+265,y:panel.frame.maxY-88)
@@ -292,7 +358,7 @@ final class DesktopAssistant: NSObject {
         }
         var origin=panel.frame.origin
         if compact {origin.x-=265;origin.y-=height-88;compact=false}
-        panel.hasShadow=true
+        panel.hasShadow=false
         let screen=NSScreen.screens.first(where:{$0.visibleFrame.intersects(panel.frame)}) ?? NSScreen.main
         if let frame=screen?.visibleFrame {
             origin.x=max(frame.minX,min(origin.x,frame.maxX-350))
@@ -300,30 +366,30 @@ final class DesktopAssistant: NSObject {
         }
         panel.setFrame(NSRect(origin:origin,size:NSSize(width:350,height:height)),display:true)
         let root=NSView(frame:NSRect(x:0,y:0,width:350,height:height))
-        let card=NSVisualEffectView(frame:NSRect(x:0,y:0,width:350,height:height-avatarHeight))
-        card.material = .hudWindow;card.blendingMode = .behindWindow;card.state = .active
-        card.wantsLayer=true;card.layer?.cornerRadius=20;card.layer?.masksToBounds=true
-        root.addSubview(card)
         if next.show_avatar {
             let avatar=avatarView
             avatar.frame=NSRect(x:265,y:height-88,width:70,height:86)
             avatar.toolTip="双击打开管理后台；拖动可移动"
             root.addSubview(avatar)
         }
-        let top=card.bounds.height
-        card.addSubview(label("钉小助 · \(items.count) 条提醒",size:14,color:.labelColor,frame:NSRect(x:16,y:top-38,width:155,height:24)))
+        let top=height-avatarHeight
+        let toolbar=NSVisualEffectView(frame:NSRect(x:92,y:top-36,width:250,height:32))
+        toolbar.material = .hudWindow;toolbar.blendingMode = .behindWindow;toolbar.state = .active
+        toolbar.wantsLayer=true;toolbar.layer?.cornerRadius=16;toolbar.layer?.masksToBounds=true
+        root.addSubview(toolbar);toolbarFrame=toolbar.frame
+        toolbar.addSubview(label("\(items.count) 条提醒",size:12,color:.secondaryLabelColor,frame:NSRect(x:12,y:6,width:72,height:20)))
         let toggle=NSButton(title:collapsed ? "展开" : "收起",target:self,action:#selector(toggle))
-        toggle.bezelStyle = .inline;toggle.frame=NSRect(x:278,y:top-36,width:56,height:22)
-        card.addSubview(toggle)
+        toggle.bezelStyle = .inline;toggle.frame=NSRect(x:190,y:5,width:52,height:22)
+        toolbar.addSubview(toggle)
         if !items.isEmpty {
             let clear=NSButton(title:"清空",target:self,action:#selector(clearReminders))
-            clear.bezelStyle = .inline;clear.frame=NSRect(x:174,y:top-36,width:48,height:22)
-            clear.toolTip="将当前全部提醒标记为已查看，恢复不会重新显示；保留后台任务和草稿";card.addSubview(clear)
+            clear.bezelStyle = .inline;clear.frame=NSRect(x:88,y:5,width:48,height:22)
+            clear.toolTip="将当前全部提醒标记为已查看，恢复不会重新显示；保留后台任务和草稿";toolbar.addSubview(clear)
         }
         if hiddenCount>0 {
             let restore=NSButton(title:"恢复",target:self,action:#selector(restoreReminders))
-            restore.bezelStyle = .inline;restore.frame=NSRect(x:224,y:top-36,width:48,height:22)
-            restore.toolTip="恢复隐藏的 \(hiddenCount) 条提醒";card.addSubview(restore)
+            restore.bezelStyle = .inline;restore.frame=NSRect(x:138,y:5,width:48,height:22)
+            restore.toolTip="恢复隐藏的 \(hiddenCount) 条提醒";toolbar.addSubview(restore)
         }
         if !collapsed && !items.isEmpty {
             let scroll=NSScrollView(frame:NSRect(x:4,y:8,width:342,height:CGFloat(rows)*110))
@@ -338,28 +404,30 @@ final class DesktopAssistant: NSObject {
                 row.target=self;row.action=#selector(openTask(_:))
                 row.setAccessibilityLabel(name+"，"+item.phase+"，"+item.detail)
                 row.toolTip="点击打开对应钉钉对话；不会采纳或发送\n"+item.detail
-                row.addSubview(label(name,size:13,color:.labelColor,frame:NSRect(x:24,y:9,width:234,height:20)))
+                row.addSubview(label(name,size:13,color:.labelColor,frame:NSRect(x:32,y:9,width:238,height:20)))
                 let color: NSColor=item.status == "review" ? .systemGreen : item.phase == "需要介入" ? .systemOrange : .systemBlue
-                row.addSubview(label(item.phase,size:11,color:color,frame:NSRect(x:24,y:30,width:234,height:18)))
-                row.addSubview(label(item.detail,size:12,color:.secondaryLabelColor,frame:NSRect(x:24,y:49,width:234,height:36)))
-                document.addSubview(row)
-                // Siblings keep their own accessibility and hit targets, independent of the row.
+                row.addSubview(label(item.phase,size:11,color:color,frame:NSRect(x:32,y:30,width:238,height:18)))
+                row.addSubview(label(item.detail,size:12,color:.secondaryLabelColor,frame:NSRect(x:32,y:49,width:238,height:36)))
+                document.addSubview(row);activityRows.append(row)
+                // Open stays inside; close overlaps the upper-left edge as an independent circle.
                 let open=roundButton(symbol:"arrow.turn.down.left",label:"打开钉钉对话："+item.sender,
-                    frame:NSRect(x:288,y:CGFloat(index)*110+38,width:36,height:36),action:#selector(openTask(_:)))
+                    frame:NSRect(x:278,y:28,width:36,height:36),action:#selector(openTask(_:)))
                 open.identifier=NSUserInterfaceItemIdentifier(item.id)
-                open.toolTip="打开钉钉对话，不采纳、不发送";document.addSubview(open)
+                open.toolTip="打开钉钉对话，不采纳、不发送";row.addSubview(open)
                 let close=roundButton(symbol:"xmark",label:"隐藏提醒："+item.sender,
-                    frame:NSRect(x:6,y:CGFloat(index)*110,width:24,height:24),action:#selector(hideReminder(_:)))
+                    frame:reminderCloseFrame(row:row.frame),action:#selector(hideReminder(_:)))
                 close.identifier=NSUserInterfaceItemIdentifier(item.id)
-                close.toolTip="隐藏这条消息的提醒，任务仍保留；新消息会正常提醒";document.addSubview(close)
+                close.contentTintColor=NSColor(calibratedWhite:0.12,alpha:1)
+                close.image=NSImage(systemSymbolName:"xmark",accessibilityDescription:"隐藏提醒")?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize:11,weight:.bold))
+                close.layer?.backgroundColor=NSColor.white.withAlphaComponent(0.96).cgColor
+                close.toolTip="隐藏这条消息的提醒，任务仍保留；新消息会正常提醒";document.addSubview(close);row.closeButton=close;close.isHidden=true
             }
-            scroll.documentView=document;card.addSubview(scroll);listScroll=scroll
+            scroll.documentView=document;root.addSubview(scroll);listScroll=scroll
             scroll.contentView.scroll(to:NSPoint(x:0,y:min(savedScroll,max(0,document.frame.height-scroll.contentView.bounds.height))))
             scroll.reflectScrolledClipView(scroll.contentView)
         }
         panel.contentView=root
-        mousePassthrough?.regions=AssistantMouseRegions(
-            avatar:next.show_avatar ? NSRect(x:265,y:height-88,width:70,height:86) : nil,card:card.frame)
+        mousePassthrough?.regions=interactiveRegions()
         panel.orderFrontRegardless()
     }
     private func roundButton(symbol: String, label: String, frame: NSRect, action: Selector) -> NSButton {
@@ -389,17 +457,18 @@ final class DesktopAssistant: NSObject {
     }
     @objc private func restoreReminders() {
         lastReminderAction="restore";reminderActionCount+=1
-        collapsed=false;UserDefaults.standard.set(false,forKey:"activityCollapsed")
+        collapsed=false;if !interactionPreview {UserDefaults.standard.set(false,forKey:"activityCollapsed")}
         restorePauseUntil=ProcessInfo.processInfo.systemUptime+30
         viewedTracker=ViewedReminderTracker()
         visibility.restoreHidden();saveVisibility()
         if let feed=feed {render(feed)}
     }
     @objc private func toggle() {
-        collapsed.toggle();UserDefaults.standard.set(collapsed,forKey:"activityCollapsed")
+        collapsed.toggle();if !interactionPreview {UserDefaults.standard.set(collapsed,forKey:"activityCollapsed")}
         if let feed=feed {render(feed)}
     }
     @objc private func openTask(_ sender: NSButton) {
+        if interactionPreview {previewRowClicks += 1;return}
         guard let id=sender.identifier?.rawValue,UUID(uuidString:id) != nil else {return}
         guard !navigating,let opened=feed?.items.first(where:{$0.id == id}) else {return};navigating=true
         onPrepareNavigate?(id,opened.version)
