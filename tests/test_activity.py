@@ -5,19 +5,23 @@ from assistant_app.service import Service
 
 
 class ActivityTests(unittest.TestCase):
-    def test_avatar_and_animation_cannot_be_disabled(self):
+    def test_avatar_and_animation_share_one_switch(self):
         from assistant_app.config import validate_config, Config
         self.assertTrue(validate_config({})['assistant_animation'])
         with self.assertRaises(ValueError):
             validate_config({'assistant_animation': 'false'})
-        with tempfile.TemporaryDirectory() as tmp:
-            service=Service(Path(tmp))
-            self.assertTrue(service.activity()['animate_avatar'])
-            cfg=service.config.get();cfg.update(assistant_animation=False,assistant_avatar=False)
-            service.config.save(cfg)
-            self.assertTrue(service.activity()['animate_avatar'])
-            self.assertTrue(service.activity()['show_avatar'])
-            self.assertTrue(Config(service.config.path).get()['assistant_animation'])
+        for avatar in (False,True):
+            for notifications in (False,True):
+                with self.subTest(avatar=avatar,notifications=notifications),tempfile.TemporaryDirectory() as tmp:
+                    service=Service(Path(tmp))
+                    cfg=service.config.get()
+                    cfg.update(assistant_avatar=avatar,assistant_animation=not avatar,notifications=notifications)
+                    service.config.save(cfg)
+                    feed=service.activity()
+                    self.assertEqual(feed['show_avatar'],avatar)
+                    self.assertEqual(feed['animate_avatar'],avatar)
+                    self.assertEqual(feed['enabled'],avatar or notifications)
+                    self.assertEqual(Config(service.config.path).get()['assistant_animation'],avatar)
 
     def test_only_live_pending_tasks_with_bounded_preview(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -56,8 +60,8 @@ class ActivityTests(unittest.TestCase):
             cfg.update(notifications=False,assistant_avatar=False)
             service.config.save(cfg)
             result=service.activity()
-            self.assertTrue(result['enabled'])
-            self.assertTrue(result['show_avatar'])
+            self.assertFalse(result['enabled'])
+            self.assertFalse(result['show_avatar'])
             self.assertEqual(result['items'],[])
             self.assertEqual(result['total'],0)
 

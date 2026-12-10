@@ -37,9 +37,8 @@ def validate_config(value):
     for field in ('listen_at', 'notifications', 'assistant_avatar', 'assistant_animation', 'memory_enabled', 'knowledge_enabled', 'knowledge_share'):
         if type(cfg[field]) is not bool:
             raise ValueError(f'{field} 必须为布尔值')
-    # Migrate older saved switches: mascot and animation are always enabled.
-    cfg['assistant_avatar'] = True
-    cfg['assistant_animation'] = True
+    # Keep legacy animation values readable, but the avatar switch owns both.
+    cfg['assistant_animation'] = cfg['assistant_avatar']
     if not isinstance(cfg['projects'], list) or len(cfg['projects']) > 30:
         raise ValueError('最多支持 30 个项目')
     ids = set()

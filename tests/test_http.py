@@ -148,8 +148,8 @@ class HttpTests(unittest.TestCase):
             restart.assert_not_called()
         code,feed=self.request('GET','/api/activity')
         self.assertEqual(code,200)
-        self.assertTrue(feed['enabled'])
-        self.assertTrue(feed['show_avatar'])
+        self.assertFalse(feed['enabled'])
+        self.assertFalse(feed['show_avatar'])
         self.assertEqual(feed['items'],[])
         self.assertFalse(self.sent)
 

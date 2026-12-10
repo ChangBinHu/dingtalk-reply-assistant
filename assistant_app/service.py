@@ -371,7 +371,8 @@ class Service:
 
     def activity(self):
         cfg = self.config.get()
-        result = dict(enabled=True, show_avatar=True, animate_avatar=True, total=0, items=[])
+        result = dict(enabled=cfg['notifications'] or cfg['assistant_avatar'],
+                      show_avatar=cfg['assistant_avatar'], animate_avatar=cfg['assistant_avatar'], total=0, items=[])
         if not cfg['notifications']:
             return result
         phases = {'queued': '发现待处理消息', 'analyzing': '处理中', 'review': '待确认',
