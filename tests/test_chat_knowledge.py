@@ -28,7 +28,7 @@ class ChatKnowledgeTests(unittest.TestCase):
             kb=ChatKnowledge(Path(tmp)/'knowledge.db')
             for i in range(8):kb.ingest(self.msg(key=str(i),text=f'退款规则版本{i}：支付后七天内申请，需要订单号。'))
             rows=kb.context('corp:me','退款需要什么')
-            self.assertLessEqual(len(rows),4)
+            self.assertEqual(len(rows),6)
             self.assertTrue(all(r['target']=='c' and r['timestamp'] for r in rows))
             self.assertEqual(kb.context('corp:me','天气怎样'),[])
 

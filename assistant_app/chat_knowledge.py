@@ -151,9 +151,9 @@ class ChatKnowledge:
                 AND instr(lower(body),lower(?))>0 ORDER BY timestamp DESC,created DESC LIMIT ? OFFSET ?''',
                 (profile,query[:200],min(100,max(1,limit)),max(0,offset)))]
 
-    def context(self, profile, query):
+    def context(self, profile, query, complex_question=False):
         from .knowledge_retrieval import combined
-        return combined(self, profile, query)
+        return combined(self, profile, query, complex_question=complex_question)
 
     def remove(self, profile, ident):
         with self._lock:

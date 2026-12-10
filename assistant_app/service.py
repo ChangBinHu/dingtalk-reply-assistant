@@ -417,7 +417,7 @@ class Service:
                 eligible = account.get('user_id') and task['profile'] in (account.get('corp_id'), memory_profile)
                 cfg['reply_style'] = self.memory.context(dict(task, profile=memory_profile)) if cfg.get('memory_enabled') and eligible else {}
                 cfg['chat_knowledge'] = []
-                cfg['_knowledge_lookup'] = (lambda query: self.chat_knowledge.context(memory_profile,query)) if cfg.get('knowledge_share') and eligible else None
+                cfg['_knowledge_lookup'] = (lambda query, complex_question=False: self.chat_knowledge.context(memory_profile,query,complex_question=complex_question)) if cfg.get('knowledge_share') and eligible else None
                 result = self.analyzer.analyze(task, cfg, self.store.context(task))
                 if result is None:
                     self.store.needs_project(task['id'])

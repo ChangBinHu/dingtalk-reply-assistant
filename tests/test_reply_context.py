@@ -59,17 +59,19 @@ class ContextTests(unittest.TestCase):
    def complete(self,prompt,schema):
     if 'project_id' in schema['properties']:
      self_outer.assertEqual(calls,[])
-     return dict(intent='question',project_id='',confidence=0,keywords=[],context_message_ids=['a'],knowledge_terms=['/order/refund'])
+     return dict(intent='question',project_id='',confidence=0,keywords=[],context_message_ids=['a'],knowledge_terms=['/order/refund'],knowledge_complex=True)
     self_outer.assertIn('历史退款规则',prompt);self_outer.assertNotIn('无关话题',prompt)
     return dict(summary='规则',analysis='按历史规则',reply='请核对退款状态',needs_reply=True,uncertainties=[],evidence=[])
   self_outer=self
-  def lookup(query):
+  def lookup(query,complex_question=False):
+   self.assertTrue(complex_question)
    calls.append(query);return [dict(body='历史退款规则')]
   task=dict(text='这个怎么处理',source='sample',project_id='')
   with patch('assistant_app.analysis.load_context',return_value=(conversation,[])):
    result=Analyzer(Model()).analyze(task,dict(projects=[],knowledge_share=True,_knowledge_lookup=lookup),[])
   self.assertEqual(len(calls),1);self.assertIn('/order/refund',calls[0])
   self.assertEqual(result[2]['knowledge_query'],calls[0])
+  self.assertEqual(result[2]['knowledge_budget']['max_items'],10)
   self.assertEqual(len(result[2]['conversation_context']['nearby']),1)
  def test_private_context_keeps_both_sides_and_excludes_old(self):
   current=dict(messageId='m',conversationId='c',senderId='peer',text='这个呢',createTime='2026-12-10 16:15:00')
