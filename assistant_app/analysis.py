@@ -1,4 +1,5 @@
 """Bounded local retrieval. The model sees excerpts, never a messaging tool."""
+from .runtime import codex_command, codex_environment
 import hashlib
 import json
 import math
@@ -147,11 +148,19 @@ def snapshot(root, kind='code'):
                 'basis': '本地知识文档，仅依据所列片段；文档描述不代表已验证的实际状态'}
 
     def git(*args):
-        result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, timeout=10)
-        return result.stdout.strip() if result.returncode == 0 else ''
-    return {'path': str(root), 'branch': git('branch', '--show-current'),
-            'commit': git('rev-parse', 'HEAD'), 'dirty': bool(git('status', '--porcelain')),
-            'basis': '本地工作目录代码，不代表线上部署版本；仅分析所列片段'}
+        try:
+            result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, timeout=10,
+                                    env=dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0'))
+            return result.stdout.strip() if result.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    commit = git('rev-parse', 'HEAD')
+    status = git('status', '--porcelain') if commit is not None else None
+    return {'path': str(root), 'branch': git('branch', '--show-current') if commit is not None else '',
+            'commit': commit or '', 'dirty': bool(status) if status is not None else None,
+            'git_available': commit is not None,
+            'basis': '本地工作目录代码，不代表线上部署版本；仅分析所列片段' +
+                     ('；Git 元数据不可用，分支、提交和修改状态未知' if status is None else '')}
 
 
 def object_schema(properties):
@@ -189,7 +198,7 @@ class Codex:
             root = Path(temp)
             schema_path, output = root/'schema.json', root/'answer.json'
             schema_path.write_text(json.dumps(schema))
-            args = ['codex', 'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral',
+            args = [codex_command(), 'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral',
                     '--skip-git-repo-check', '--sandbox', 'read-only', '-C', temp,
                     '--output-schema', str(schema_path), '--output-last-message', str(output),
                     '--color', 'never', '-c', 'approval_policy="never"', '-c', 'web_search="disabled"']
@@ -205,7 +214,7 @@ class Codex:
                 args.extend(['--model', self.model])
             args.append('-')
             proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                    stderr=subprocess.PIPE, text=True, start_new_session=True, env=codex_environment())
             self.process = proc
             if self.cancelled.is_set():
                 self.cancel()
@@ -223,7 +232,7 @@ class Codex:
                 # Do not expose the prompt/code or account tokens from CLI diagnostics.
                 hint = '请检查 codex 登录、网络和模型配置'
                 if '401' in err or 'not logged' in err.lower():
-                    hint = '请先运行 codex login'
+                    hint = '请在管理后台登录 Codex，失败后可点击重试'
                 raise RuntimeError('Codex 未返回分析结果，'+hint)
             if output.stat().st_size > 100000:
                 raise ValueError('模型输出超过大小限制')

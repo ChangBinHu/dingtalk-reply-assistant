@@ -2,3 +2,10 @@
 .actions button{white-space:nowrap;flex-shrink:0}
 
 .directory-field{display:flex;align-items:center;gap:8px;margin-top:7px}.directory-field input{min-width:0;flex:1;margin-top:0}.directory-field button{flex:none;white-space:nowrap}
+
+/* Keep onboarding actions aligned regardless of login status text. */
+#setup-guide ol{padding-inline-start:24px}
+#setup-guide li{line-height:1.7;margin-bottom:14px}
+#setup-guide .setup-auth-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 14px}
+#setup-guide .setup-auth-actions button,#setup-settings{width:144px;min-height:44px;white-space:nowrap}
+#setup-settings{margin-inline-start:24px}

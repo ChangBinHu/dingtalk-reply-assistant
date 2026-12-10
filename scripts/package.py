@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.bundle_dws import bundle as bundle_dws
+from scripts.bundle_codex import bundle as bundle_codex
 WEB_FILES = ('index.html', 'app.js', 'style.css')
 MACH_MAGICS = {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe'}
 
@@ -79,6 +80,14 @@ def smoke_backend(binary, root):
             dws=next(x for x in setup['dependencies'] if x['name']=='dws')
             assert dws['installed'] and dws['bundled']
             assert setup['auth']['status']=='unchecked'
+            codex=next(x for x in setup['dependencies'] if x['name']=='codex')
+            assert codex['installed'] and codex['bundled']
+            assert next(x for x in setup['dependencies'] if x['name']=='git')['optional']
+            assert setup['codex_auth']['status']=='unchecked'
+            codex_binary=binary.parent.parent/'tools/codex'
+            run(codex_binary,'--version',env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            checked=subprocess.run([str(codex_binary),'login','status'],env=env,capture_output=True,timeout=20)
+            assert checked.returncode!=0, '安装包不能携带 Codex 登录凭据'
             runtime_tools=list((state/'runtime/dws').glob('*/dws'))
             assert len(runtime_tools)==1
             run(runtime_tools[0],'--help',env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -171,6 +180,7 @@ def build(args):
         shutil.copytree(temp/'frozen/DingCodeBackend',resources/'backend',symlinks=True)
         licenses(resources/'ThirdPartyNotices')
         dws_metadata=bundle_dws(resources,arch)
+        codex_metadata=bundle_codex(resources,arch)
         shutil.copyfile(ROOT/'docs/distribution.md',resources/'安装说明.md')
         binary=macos/'DingCodeFloating'
         run('swiftc','-O','-target',f'{arch}-apple-macosx{minimum}',
@@ -183,7 +193,7 @@ def build(args):
               'LSUIElement':True,'NSHighResolutionCapable':True,'LSMinimumSystemVersion':minimum}
         (contents/'Info.plist').write_bytes(plistlib.dumps(info))
         metadata=dict(version=args.version,architecture=arch,minimum_macos=minimum,channel=channel,
-                      python=platform.python_version(),pyinstaller=importlib.metadata.version('pyinstaller'),dws=dws_metadata)
+                      python=platform.python_version(),pyinstaller=importlib.metadata.version('pyinstaller'),dws=dws_metadata,codex=codex_metadata)
         (resources/'build.json').write_text(json.dumps(metadata,indent=2)+'\n')
         sign=['codesign','--force','--sign',args.identity if args.release else '-']
         sign+=['--timestamp','--options','runtime'] if args.release else ['--timestamp=none']

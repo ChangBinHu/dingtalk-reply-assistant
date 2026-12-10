@@ -12,6 +12,8 @@ from .dingtalk import own_open_id, recent_reply_messages
 
 from .analysis import Analyzer
 from .auth import DwsAuth
+from .codex_auth import CodexAuth
+from .runtime import configure_codex
 from .account_cache import AccountCache
 from .conversation_cache import ConversationCache
 from .bot_filter import BotFilter
@@ -60,6 +62,8 @@ class Service:
         self.retry_timer = None
         self.retry_delay = 2
         self.auth = DwsAuth(self.on_login_success)
+        configure_codex(state_dir)
+        self.codex_auth = CodexAuth(state_dir)
 
     def start(self, listen=True):
         self.listen_enabled = listen
@@ -403,6 +407,7 @@ class Service:
         self.started = False
         self.conversation_cache.close()
         self.auth.close()
+        self.codex_auth.close()
         self.stop_event.set()
         self.wake.set()
         if hasattr(self.analyzer, 'cancel'):

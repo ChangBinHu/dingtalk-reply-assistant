@@ -43,3 +43,30 @@ def dws_command():
             raise RuntimeError('内置 DWS 尚未初始化，请重启钉小助')
         return _prepared_dws
     return 'dws'
+
+
+def codex_command():
+    if getattr(sys, 'frozen', False):
+        return str(Path(sys.executable).parent.parent/'tools/codex')
+    return 'codex'
+
+
+_codex_state=None
+
+
+def configure_codex(state_dir):
+    global _codex_state
+    _codex_state=Path(state_dir)/'codex-auth'
+
+
+def codex_environment():
+    env=dict(os.environ)
+    if _codex_state is not None:
+        try:
+            name=(_codex_state/'current').read_text().strip()
+            # Only accept an app-created account directory, never an arbitrary path.
+            import uuid
+            if str(uuid.UUID(name))==name and (_codex_state/name/'auth.json').is_file():
+                env['CODEX_HOME']=str(_codex_state/name)
+        except (OSError, ValueError):pass
+    return env

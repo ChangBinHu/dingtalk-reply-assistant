@@ -52,7 +52,7 @@ def make_server(service, port=8765):
                 if path == '/api/health':
                     self.respond(200, {'product': 'DingCodeAssistant', 'protocol': 1})
                 elif path == '/api/setup':
-                    self.respond(200, dict(setup_status(), auth=service.auth.status()))
+                    self.respond(200, dict(setup_status(), auth=service.auth.status(), codex_auth=service.codex_auth.status()))
                 elif path == '/api/state':
                     self.respond(200, dict(token=service.token, config=service.config.get(), status=service.status()))
                 elif path == '/api/memory':
@@ -105,6 +105,8 @@ def make_server(service, port=8765):
                         service.restart_listeners()
                 elif path == '/api/auth':
                     result = service.auth.cancel() if data.get('action') == 'cancel' else service.auth.start(data.get('action'), service.config.get()['profile'])
+                elif path == '/api/codex-auth':
+                    result = service.codex_auth.cancel() if data.get('action') == 'cancel' else service.codex_auth.start(data.get('action'))
                 elif path == '/api/directories/select':
                     result = choose_directory(data.get('initial', ''))
                 elif path == '/api/memory':

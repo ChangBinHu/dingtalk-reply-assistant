@@ -71,7 +71,7 @@ function renderDetail() {
     const snap=t.snapshot;
     if(snap.chat_knowledge?.length) {const k=el('details');k.append(el('summary','','本次交给 Codex 的历史知识片段'));for(const item of snap.chat_knowledge)k.append(el('p','muted',(item.sender||'历史来源')+' · '+item.timestamp),el('pre','',item.body));body.append(k);}
     if(snap.path) {
-    for(const source of snap.sources||[snap])body.append(el('p','muted',(source.name?source.name+' · ':'')+(source.kind==='knowledge'?'本地知识库 · '+source.basis:'本地代码 · '+(source.branch||'未知分支')+' · '+(source.commit?.slice(0,9)||'无提交信息')+(source.dirty?' · 含未提交改动':'')+'。不代表线上部署版本。')));
+    for(const source of snap.sources||[snap])body.append(el('p','muted',(source.name?source.name+' · ':'')+(source.kind==='knowledge'?'本地知识库 · '+source.basis:'本地代码 · '+(source.branch||'未知分支')+' · '+(source.commit?.slice(0,9)||'无提交信息')+(source.dirty===null?' · 修改状态未知':source.dirty?' · 含未提交改动':'')+'。不代表线上部署版本。')));
     const excerpts=el('details'); excerpts.append(el('summary','','查看检索到的资料片段'));
     for(const x of snap.excerpts||[])excerpts.append(el('h3','',x.path),el('pre','',x.code)); body.append(excerpts);
     } else { body.append(el('p','muted',snap.basis||'未检索代码')); }
@@ -163,8 +163,9 @@ window.addEventListener('hashchange',()=>{
 async function renderSetup() {
   const setup=await api('/api/setup');
   renderAuth(setup.auth);
+  renderCodexAuth(setup.codex_auth);
   $('setup-guide').hidden=view==='knowledge' || view!=='settings' && setup.dependencies_ready && state.config.projects.length>0 && location.hash!=='#setup';
-  $('setup-dependencies').textContent=setup.dependencies.map(x=>x.name+'：'+(x.installed?(x.bundled?'已内置':'已找到命令'):'未安装或安装包不完整')).join(' · ');
+  $('setup-dependencies').textContent=setup.dependencies.map(x=>x.name+'：'+(x.installed?(x.bundled?'已内置':'已找到命令'):(x.optional?'可选，未安装也可使用':'未安装或安装包不完整'))).join(' · ');
 }
 function renderAuth(auth) {
   $('dws-auth-status').textContent=auth.message+(auth.account.user_name?' 当前账号：'+auth.account.user_name+' · '+(auth.account.corp_name||''): '');
@@ -182,8 +183,30 @@ async function startDwsAuth(actionName) {
 $('dws-login').onclick=()=>startDwsAuth('login');
 $('dws-check').onclick=()=>startDwsAuth('check');
 $('dws-cancel').onclick=()=>startDwsAuth('cancel');
+function renderCodexAuth(auth) {
+  $('codex-auth-status').textContent=auth.message;
+  const busy=auth.busy||auth.status==='pending';
+  $('codex-login').disabled=busy;$('codex-check').disabled=busy;
+  $('codex-cancel').hidden=auth.status!=='pending';
+  $('codex-login').textContent=busy?'等待登录…':auth.status==='authenticated'?'重新登录 Codex':auth.status==='unchecked'?'登录 Codex':'登录 / 重试';
+  clearTimeout(renderCodexAuth.timer);
+  if(busy)renderCodexAuth.timer=setTimeout(()=>renderSetup().catch(e=>toast(e.message)),1500);
+}
+async function startCodexAuth(actionName) {
+  try {renderCodexAuth(await api('/api/codex-auth',{action:actionName}));}
+  catch(e) {toast(e.message);await renderSetup();}
+}
+$('codex-login').onclick=()=>startCodexAuth('login');
+$('codex-check').onclick=()=>startCodexAuth('check');
+$('codex-cancel').onclick=()=>startCodexAuth('cancel');
 $('setup-refresh').onclick=action(renderSetup);
-$('setup-settings').onclick=()=>setView('settings');
+$('setup-settings').onclick=()=>{
+  setView('settings');
+  requestAnimationFrame(()=>$('settings-view').scrollIntoView({
+    behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',
+    block:'start'
+  }));
+};
 refresh().then(async()=>{await renderSetup();if(location.hash!=='#setup')await openLinkedTask();else setView('settings');}).catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);
 
 async function renderMemory() {
