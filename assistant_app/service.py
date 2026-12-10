@@ -120,7 +120,7 @@ class Service:
                         listener.start()
                     if cfg['knowledge_enabled']:
                         for event,label in [(PRIVATE_ALL,'知识库 · 全部私聊'),(GROUP_ALL,'知识库 · 全部群聊')]:
-                            listener=Listener(label,prefix(cfg['profile'])+['event','consume',event,'--flatten','--format','ndjson'],
+                            listener=Listener(label,prefix(cfg['profile'])+['event','consume',event,'--format','ndjson'],
                                 lambda msg,p=cfg['profile']: self.receive_knowledge(msg,p),
                                 parser=lambda raw: parse_event(raw,knowledge=True))
                             self.listeners.append(listener);listener.start()

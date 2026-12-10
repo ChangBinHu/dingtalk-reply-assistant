@@ -70,3 +70,24 @@ class ChatKnowledgeTests(unittest.TestCase):
                 dict(projects=[],knowledge_share=enabled,chat_knowledge=[dict(body='LOCAL_KNOWLEDGE_MARKER')]),[])
             self.assertEqual(any('LOCAL_KNOWLEDGE_MARKER' in p for p in model.prompts),enabled)
             self.assertEqual(bool(snap['chat_knowledge']),enabled)
+
+    def test_casual_topic_mentions_and_unpunctuated_questions_are_not_facts(self):
+        from assistant_app.chat_knowledge import extract
+        for text in ['嗯嗯，得看看他们接口有没有暴露相关能力或者接口',
+                     '@同事 老师，麻烦问一下，这几个模型有即将下线的消息吗',
+                     '这里聊天重置功能要做吗，我看原来聊天室会调用清理接口',
+                     '明天下午开会讨论接口设计方案',
+                     '今晚一起吃饭聊聊新模型吧']:
+            self.assertEqual(extract(text),'',text)
+        self.assertEqual(extract('退款规则：支付后七天内申请，需要订单号。'),'退款规则：支付后七天内申请，需要订单号。')
+        self.assertTrue(extract('判断接口是否开放使用 visible 字段，false 表示隐藏。'))
+
+    def test_raw_event_preserves_source_time_and_own_reply(self):
+        import json
+        from assistant_app.dingtalk import parse_event
+        event=dict(event_type='user_im_message_receive_group_all',event_born_time=1796774400000,
+            data=json.dumps(dict(subject=dict(isSelfLoop=True),payload=dict(body=dict(openConversationId='g',openMessageId='m',sender='本人',senderOpenDingTalkId='me',content=self.msg()['text'])))))
+        self.assertIsNone(parse_event(event))
+        msg=parse_event(event,knowledge=True)
+        self.assertEqual(msg['timestamp'],'1796774400000')
+        self.assertEqual(msg['key'],'m')

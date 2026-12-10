@@ -13,6 +13,7 @@ from pathlib import Path
 SENSITIVE = re.compile(r'(?i)(密码|验证码|password|passwd|secret|api.?key|access.?token|authorization)\s*[:：=]|-----BEGIN .*PRIVATE KEY|\b(?:sk-|ghp_)[A-Za-z0-9_-]{12,}')
 SCHEDULE = re.compile(r'入会|会议号|日程[：:]|会议邀请|日历邀请|\d{1,2}[:：]\d{2}\s*[—~-]\s*\d{1,2}[:：]\d{2}')
 TOPIC = re.compile(r'规则|流程|方案|配置|接口|字段|实现|原因|解决|修复|报错|故障|部署|限制|权限|逻辑|约定|决定|设计|退款|支付|订阅|数据库|缓存|模型|文档|\b(?:API|SQL|HTTP|Redis|MySQL|SDK)\b', re.I)
+NON_FACT = re.compile(r'麻烦问|请问|谁知道|谁能|有没有|能不能|得看看|我看看|嗯嗯|吗(?:[，。！？?\s]|$)')
 SMALLTALK = re.compile(r'吃饭|午饭|晚饭|下班|周末|哈哈|有空吗|忙吗|开会|参会|评审会议')
 
 
@@ -22,7 +23,7 @@ def extract(text):
     if SCHEDULE.search(text) or text.startswith(('未接来电：', '最近通话：')):
         return ''
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    useful = [line for line in lines if TOPIC.search(line) and not SMALLTALK.search(line)
+    useful = [line for line in lines if TOPIC.search(line) and not SMALLTALK.search(line) and not NON_FACT.search(line)
               and not line.endswith(('?', '？')) and not re.match(r'^(请问|谁知道|谁能|有没有|能不能)', line)]
     return '\n'.join(useful)[:2000]
 

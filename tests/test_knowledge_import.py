@@ -45,3 +45,15 @@ class ImportTests(unittest.TestCase):
             self.assertEqual(kb.job('p')['status'],'paused')
             self.assertEqual(kb.job('p')['cursor'],'0')
             self.assertEqual(kb.stats('p')['count'],0)
+
+    def test_empty_page_with_advancing_cursor_continues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db')
+            def reader(profile,start,end,cursor):
+                if cursor=='0':return dict(messages=[],has_more=True,cursor='next')
+                return dict(messages=[dict(key='1',target='c',text='接口规则：必须携带订单号查询退款结果。')],has_more=False,cursor='')
+            imp=KnowledgeImport(kb,reader)
+            imp.start('p','2020-01-01');imp.thread.join(3)
+            self.assertEqual(kb.job('p')['status'],'complete')
+            self.assertEqual(kb.job('p')['pages'],2)
+            self.assertEqual(kb.stats('p')['count'],1)

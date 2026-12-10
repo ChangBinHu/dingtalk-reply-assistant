@@ -66,7 +66,7 @@ class KnowledgeImport:
                 if type(page.get('has_more')) is not bool or not isinstance(page.get('messages'),list):
                     raise ValueError('历史结果不完整')
                 next_cursor=page.get('cursor')
-                if page['has_more'] and (not next_cursor or next_cursor==job['cursor'] or next_cursor in seen or not page['messages']):
+                if page['has_more'] and (not next_cursor or next_cursor==job['cursor'] or next_cursor in seen):
                     raise ValueError('历史分页无进展，已保留进度，请重试')
                 counts=dict(stored=0,filtered=0,duplicates=0)
                 for message in page['messages']:
