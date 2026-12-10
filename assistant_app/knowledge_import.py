@@ -105,7 +105,7 @@ def read_page(profile,start,end,cursor):
             if not isinstance(text,str):
                 raise ValueError('历史消息文本格式无效，进度已保留')
             messages.append(dict(key=str(mid),target=str(cid),kind='private' if batch.get('singleChat') else 'group',
-                sender=message.get('sender',''),text=text,timestamp=message.get('createTime',''),
+                sender=message.get('sender',''),text=text,timestamp=message.get('createTime',''),quoted=message.get('quotedMessage'),
                 sender_id=message.get('senderOpenDingTalkId') or message.get('senderId',''),
                 ai=bool(message.get('messageAiSendFlag')),forwarded=bool(message.get('forwardMessage') or message.get('isForward'))))
     cursor=value.get('nextCursor')

@@ -5,6 +5,8 @@ import os
 import re
 import sqlite3
 import time
+import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -12,18 +14,22 @@ from pathlib import Path
 
 SENSITIVE = re.compile(r'(?i)(密码|验证码|password|passwd|secret|api.?key|access.?token|authorization)\s*[:：=]|-----BEGIN .*PRIVATE KEY|\b(?:sk-|ghp_)[A-Za-z0-9_-]{12,}')
 SCHEDULE = re.compile(r'入会|会议号|日程[：:]|会议邀请|日历邀请|\d{1,2}[:：]\d{2}\s*[—~-]\s*\d{1,2}[:：]\d{2}')
-TOPIC = re.compile(r'规则|流程|方案|配置|接口|字段|实现|原因|解决|修复|报错|故障|部署|限制|权限|逻辑|约定|决定|设计|退款|支付|订阅|数据库|缓存|模型|文档|\b(?:API|SQL|HTTP|Redis|MySQL|SDK)\b', re.I)
+DOMAIN = re.compile(r'(?<![a-zA-Z0-9_@-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?![a-zA-Z0-9_-])', re.I)
+MIGRATION = re.compile(r'替换为|改为|更换为|迁移到|切换到')
+
+TOPIC = re.compile(r'域名|规则|流程|方案|配置|接口|字段|实现|原因|解决|修复|报错|故障|部署|限制|权限|逻辑|约定|决定|设计|退款|支付|订阅|数据库|缓存|模型|文档|\b(?:API|SQL|HTTP|Redis|MySQL|SDK)\b', re.I)
 NON_FACT = re.compile(r'麻烦问|请问|谁知道|谁能|有没有|能不能|得看看|我看看|嗯嗯|吗(?:[，。！？?\s]|$)')
 SMALLTALK = re.compile(r'吃饭|午饭|晚饭|下班|周末|哈哈|有空吗|忙吗|开会|参会|评审会议')
 
 
 def extract(text):
+    from .knowledge_quality import boilerplate
     if not isinstance(text, str) or not 12 <= len(text.strip()) <= 16000 or SENSITIVE.search(text):
         return ''
     if SCHEDULE.search(text) or text.startswith(('未接来电：', '最近通话：')):
         return ''
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    useful = [line for line in lines if TOPIC.search(line) and not SMALLTALK.search(line) and not NON_FACT.search(line)
+    useful = [line for line in lines if TOPIC.search(line) and not boilerplate(line) and not SMALLTALK.search(line) and not NON_FACT.search(line)
               and not line.endswith(('?', '？')) and not re.match(r'^(请问|谁知道|谁能|有没有|能不能)', line)]
     return '\n'.join(useful)[:2000]
 
@@ -38,6 +44,8 @@ def terms(text):
 class ChatKnowledge:
     def __init__(self, path):
         self.path = str(path)
+        self._recent = OrderedDict()
+        self._lock = threading.RLock()
         with self.db() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS entries (
                 id TEXT PRIMARY KEY, profile TEXT NOT NULL, target TEXT NOT NULL,
@@ -48,6 +56,8 @@ class ChatKnowledge:
                 db.execute("ALTER TABLE entries ADD COLUMN message_id TEXT NOT NULL DEFAULT ''")
             db.execute('CREATE TABLE IF NOT EXISTS jobs (profile TEXT PRIMARY KEY, data TEXT NOT NULL)')
         os.chmod(self.path, 0o600)
+        from .topic_knowledge import TopicKnowledge
+        self.topics = TopicKnowledge(self)
 
     @contextmanager
     def db(self):
@@ -59,12 +69,59 @@ class ChatKnowledge:
             db.close()
 
     def ingest(self, message):
+        with self._lock:
+            result = self._ingest(message)
+            self.topics.ingest(message)
+            # Only a short in-memory window; filtered raw conversations are never archived.
+            scope = (message.get('profile'), message.get('target'))
+            recent = self._recent.setdefault(scope, {})
+            recent[message.get('key')] = dict(message)
+            self._recent.move_to_end(scope)
+            while len(self._recent) > 100:
+                self._recent.popitem(last=False)
+            ordered = sorted(recent.values(), key=lambda m: self._seconds(m.get('timestamp')))
+            for question, answer in zip(ordered, ordered[1:]):
+                qtext, atext = question.get('text', ''), answer.get('text', '')
+                gap = self._seconds(answer.get('timestamp')) - self._seconds(question.get('timestamp'))
+                if (question.get('kind') == answer.get('kind') == 'private'
+                    and question.get('sender_id') and answer.get('sender_id')
+                    and question['sender_id'] != answer['sender_id'] and 0 < gap <= 600
+                    and DOMAIN.search(qtext) and ('打不开' in qtext or '不能用' in qtext)
+                    and DOMAIN.search(atext) and MIGRATION.search(atext) and extract(atext)
+                    and not any(pattern.search(qtext) for pattern in (SENSITIVE, SCHEDULE, SMALLTALK))):
+                    body = ('邻近私聊问答候选，非显式引用，需核对来源：\n'
+                            + f"前文消息 {question['key']}：{qtext[:1000]}\n"
+                            + f"后续消息 {answer['key']}：{extract(atext)}")
+                    self._ingest(answer, body)
+            if len(recent) > 30:
+                keep = {m['key'] for m in ordered[-30:]}
+                self._recent[scope] = {k:v for k,v in recent.items() if k in keep}
+            return result
+
+    @staticmethod
+    def _seconds(value):
+        try:
+            text = str(value)
+            if text.isdigit():
+                return int(text) / (1000 if len(text) > 10 else 1)
+            return datetime.fromisoformat(text).replace(tzinfo=ZoneInfo('Asia/Shanghai')).timestamp()
+        except (ValueError, TypeError, OverflowError):
+            return 0
+
+    def _ingest(self, message, linked_body=None):
         profile, key = message.get('profile'), message.get('key')
         if not profile or not key or not message.get('target'):
             raise ValueError('知识来源缺少账号、会话或消息 ID')
-        body = extract(message.get('text', ''))
+        body = linked_body or extract(message.get('text', ''))
         if not body:
             return 'filtered'
+        quote = message.get('quoted')
+        if not linked_body and isinstance(quote, dict):
+            text = quote.get('text')
+            if (quote.get('messageId') and quote.get('conversationId') == message['target']
+                and isinstance(text, str) and 0 < len(text) <= 2000
+                and not any(pattern.search(text) for pattern in (SENSITIVE, SCHEDULE, SMALLTALK))):
+                body = f"显式引用消息 {quote['messageId']}：{text}\n回复：{body}"
         ident = hashlib.sha256((profile+'\0'+key).encode()).hexdigest()
         digest = hashlib.sha256(body.encode()).hexdigest()
         timestamp = str(message.get('timestamp', ''))
@@ -78,6 +135,8 @@ class ChatKnowledge:
             changed = db.execute('INSERT OR IGNORE INTO entries (id,profile,target,kind,sender,timestamp,body,digest,deleted,created,message_id) VALUES (?,?,?,?,?,?,?,?,0,?,?)',
                 (ident, profile, message['target'], message.get('kind',''), message.get('sender','')[:200],
                  timestamp[:80], body, digest, time.time(), key)).rowcount
+            if linked_body:
+                db.execute('UPDATE entries SET body=?,digest=? WHERE id=? AND deleted=0', (body,digest,ident))
         return 'stored' if changed else 'duplicate'
 
     def search(self, profile, query='', limit=50, offset=0):
@@ -87,16 +146,17 @@ class ChatKnowledge:
                 (profile,query[:200],min(100,max(1,limit)),max(0,offset)))]
 
     def context(self, profile, query):
-        keys = terms(query)
-        if not keys:
-            return []
-        with self.db() as db:
-            rows = [dict(r) for r in db.execute('SELECT * FROM entries WHERE profile=? AND deleted=0 AND ('+
-                ' OR '.join('instr(lower(body),?)>0' for _ in keys)+') ORDER BY timestamp DESC,created DESC LIMIT 100', [profile]+keys)]
-        rows.sort(key=lambda r:sum(k in r['body'].lower() for k in keys),reverse=True)
-        return [{k:r[k] for k in ('id','message_id','target','kind','sender','timestamp','body')} for r in rows[:4]]
+        from .knowledge_retrieval import combined
+        return combined(self, profile, query)
 
     def remove(self, profile, ident):
+        if ident.startswith('topic:'):
+            self.topics.remove(profile, ident)
+            return
+        with self.db() as db:
+            source = db.execute('SELECT message_id FROM entries WHERE profile=? AND id=?', (profile,ident)).fetchone()
+        if source:
+            self.topics.remove_source(profile, source['message_id'])
         with self.db() as db:
             db.execute("UPDATE entries SET deleted=1,body='',sender='',timestamp='' WHERE profile=? AND id=?",(profile,ident))
 

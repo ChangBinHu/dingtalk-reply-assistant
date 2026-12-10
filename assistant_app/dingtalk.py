@@ -59,6 +59,7 @@ def parse_event(raw, knowledge=False):
     message = dict(key=f'{target}:{message_id}', kind='group' if kind in (AT, GROUP_ALL) else 'private',
                 target=target, sender=sender, sender_id=body.get('senderOpenDingTalkId', ''), text=content[:16000], source='live')
     if knowledge:
+        message['quoted']=body.get('quotedMessage')
         message['key']=message_id
         message['target']=body.get('openConversationId') or target
         message['timestamp']=str(raw.get('event_born_time') or raw.get('received_at_unix_ms') or '')

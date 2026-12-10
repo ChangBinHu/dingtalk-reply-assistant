@@ -51,6 +51,7 @@ class Service:
         self.chat_knowledge = ChatKnowledge(state_dir/'chat-knowledge.db')
         self.knowledge_import = KnowledgeImport(self.chat_knowledge)
         self.knowledge_status = '等待增量消息'
+        self.topic_worker = None
         self.token = secrets.token_urlsafe(32)
         self.sender = sender or send_message
         self.analyzer = analyzer or Analyzer()
@@ -85,6 +86,8 @@ class Service:
             self.restart_listeners()
             self.memory_worker = threading.Thread(target=self.learn_replies, daemon=True, name="reply-memory")
             self.memory_worker.start()
+            self.topic_worker = threading.Thread(target=self.summarize_topics, daemon=True, name="knowledge-topics")
+            self.topic_worker.start()
 
     def on_login_success(self):
         self.conversation_cache.clear()
@@ -317,6 +320,24 @@ class Service:
         result=self.chat_knowledge.ingest(dict(msg,profile=profile))
         self.knowledge_status={'stored':'已增量保存业务知识','filtered':'已过滤非知识内容','duplicate':'已跳过重复内容'}[result]
 
+    def summarize_topics(self):
+        while not self.stop_event.wait(15):
+            self.update_topics()
+
+    def update_topics(self, force=False):
+        cfg=self.config.get()
+        if not cfg.get('knowledge_share') or self.stop_event.is_set():
+            return False
+        try:
+            profile=self.knowledge_profile()
+            def allowed():
+                current=self.config.get()
+                return (not self.stop_event.is_set() and current.get('knowledge_share') and current['profile']==cfg['profile']
+                        and self.knowledge_profile()==profile)
+            return self.chat_knowledge.topics.update(profile,Codex(cfg.get('model','')),force=force,allowed=allowed)
+        except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):
+            return False
+
     def knowledge_profile(self, fresh=False):
         try:
             account=self.account_cache.get(self.config.get()['profile'],fresh=fresh)
@@ -331,13 +352,17 @@ class Service:
         job=self.chat_knowledge.job(profile)
         if job.get('status')=='running' and not (self.knowledge_import.thread and self.knowledge_import.thread.is_alive()):
             job['status']='paused';self.chat_knowledge.save_job(profile,job)
-        return dict(stats=self.chat_knowledge.stats(profile),job=job,entries=self.chat_knowledge.search(profile,query,offset=offset),
+        return dict(topics=self.chat_knowledge.topics.list(profile,query,offset=offset),topic_status=self.chat_knowledge.topics.status(profile),stats=self.chat_knowledge.stats(profile),job=job,entries=self.chat_knowledge.search(profile,query,offset=offset),
                     incremental=self.knowledge_status,enabled=self.config.get()['knowledge_enabled'],share=self.config.get()['knowledge_share'])
 
     def sample(self, text):
         if not isinstance(text, str) or not text.strip() or len(text) > 16000:
             raise ValueError('请输入 1～16000 字符的问题')
-        task = self.store.ingest(dict(key=str(uuid.uuid4()), kind='private', target='local-sample',
+        try:
+            profile = self.knowledge_profile()
+        except ValueError:
+            profile = ''  # Unauthenticated trials may run, but never read account knowledge.
+        task = self.store.ingest(dict(key=str(uuid.uuid4()), kind='private', target='local-sample', profile=profile,
                                      sender='本地试运行', text=text.strip(), source='sample'))
         self.wake.set()
         return task
@@ -379,6 +404,11 @@ class Service:
                 cfg = self.config.get()
                 task = self.store.start_analysis(task['id'], task['project_id'])
                 account = self.identity
+                if task['source'] == 'sample':
+                    try:
+                        account = self.account_cache.get(cfg['profile']) if task['profile'] else {}
+                    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                        account = {}
                 memory_profile = account.get('corp_id', '')+':'+account.get('user_id', '')
                 eligible = account.get('user_id') and task['profile'] in (account.get('corp_id'), memory_profile)
                 cfg['reply_style'] = self.memory.context(dict(task, profile=memory_profile)) if cfg.get('memory_enabled') and eligible else {}
@@ -445,6 +475,7 @@ class Service:
         self.auth.close()
         self.codex_auth.close()
         self.style_summary.close()
+        self.chat_knowledge.topics.close()
         self.style_history.close()
         self.stop_event.set()
         self.wake.set()
@@ -459,3 +490,5 @@ class Service:
             self.worker.join(timeout=5)
         if self.memory_worker:
             self.memory_worker.join(timeout=2)
+        if self.topic_worker:
+            self.topic_worker.join(timeout=2)

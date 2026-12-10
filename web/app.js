@@ -277,7 +277,26 @@ async function renderKnowledge(){
   $('knowledge-init').disabled=j.status==='running';
   $('knowledge-pause').disabled=j.status!=='running';
   $('knowledge-resume').disabled=!['paused','failed'].includes(j.status);
-  knowledgeRows=data.entries;
+  const ts=data.topic_status||{};
+  $('knowledge-topic-status').textContent='已整理 '+(ts.count||0)+' 个问题 · '+(ts.pending||0)+' 条业务上下文待总结 · '+(!data.share?'未开启 Codex 引用，仅本地保存':ts.active?'正在聚类总结':ts.error||'自动分批整理')+'。';
+  $('knowledge-summarize').disabled=!data.share||ts.active;
+  const byTopic=$('knowledge-mode').value==='topics';
+  knowledgeRows=byTopic?(data.topics||[]):data.entries;
+  if(byTopic){
+    $('knowledge-items').replaceChildren(...knowledgeRows.map(item=>{
+      const card=el('article','settings-card');card.append(el('p','muted',({confirmed:'有原文支持的历史结论',tentative:'待验证推测，不用于直接回答',open:'尚未解决，不用于直接回答',noise:'非知识内容'}[item.knowledge_type]||'待重新检查证据')),el('h3','',item.title),el('p','muted','会话 '+item.target+' · '+item.sources.length+' 条来源 · 更新 '+item.timestamp));
+      for(const [key,label] of [['background','问题背景'],['conclusion','当前历史结论'],['unresolved','待核实事项'],['changes','结论变化']])if(item[key])card.append(el('h4','',label),el('pre','',item[key]));
+      if(item.facts?.length){const facts=el('details');facts.append(el('summary','','查看结论依据'));for(const fact of item.facts){facts.append(el('p','',fact.text));for(const e of fact.evidence)facts.append(el('p','muted','消息 '+e.message_id),el('pre','',e.quote));}card.append(facts);}
+      const sources=el('details');sources.append(el('summary','','查看原消息来源'));
+      for(const source of item.sources)sources.append(el('p','muted',(source.sender||'聊天来源')+' · '+source.timestamp+' · 消息 '+source.key),el('pre','',source.text));
+      card.append(sources);
+      if(item.related?.length){card.append(el('h4','','其他会话相关问题（候选，未合并）'));for(const related of item.related){const link=el('button','secondary',related.title);link.onclick=action(async()=>{$('knowledge-search').value=related.title;knowledgeOffset=0;await renderKnowledge();});card.append(link);}}
+      const remove=el('button','danger','删除问题知识');remove.onclick=action(async()=>{if(!confirm('删除此问题及其已关联的知识来源？重新导入这些消息不会恢复。'))return;await api('/api/chat-knowledge',{action:'remove',id:item.id});await renderKnowledge();});card.append(remove);return card;
+    }));
+    if(!knowledgeRows.length)$('knowledge-items').append(el('p','muted','暂无匹配的问题总结，可查看原知识片段；待总结消息会在后台分批整理。'));
+    $('knowledge-prev').disabled=knowledgeOffset===0;$('knowledge-next').disabled=knowledgeRows.length<50;
+    return;
+  }
   $('knowledge-items').replaceChildren(...data.entries.map(item=>{
     const card=el('article','settings-card');card.append(el('h3','',item.sender||'聊天来源'),el('p','muted',(item.kind==='group'?'群聊':'私聊')+' · '+item.timestamp+' · 会话 '+item.target+' · 消息 '+item.message_id),el('pre','',item.body));
     const remove=el('button','danger','删除知识');remove.onclick=action(async()=>{if(!confirm('删除此知识片段？再次导入同一消息不会恢复。'))return;await api('/api/chat-knowledge',{action:'remove',id:item.id});await renderKnowledge();});card.append(remove);return card;
@@ -288,6 +307,8 @@ async function renderKnowledge(){
 }
 $('knowledge-save').onclick=action(async()=>{state.config=await api('/api/config',{...state.config,knowledge_enabled:$('knowledge-enabled').checked,knowledge_share:$('knowledge-share').checked});knowledgeDirty=false;toast('知识库设置已保存');await renderKnowledge();});
 $('knowledge-refresh').onclick=action(renderKnowledge);
+$('knowledge-mode').onchange=action(async()=>{knowledgeOffset=0;await renderKnowledge();});
+$('knowledge-summarize').onclick=action(async()=>{await api('/api/chat-knowledge',{action:'summarize'});await renderKnowledge();});
 $('knowledge-find').onclick=action(async()=>{knowledgeOffset=0;await renderKnowledge();});
 $('knowledge-prev').onclick=action(async()=>{knowledgeOffset=Math.max(0,knowledgeOffset-50);await renderKnowledge();});
 $('knowledge-next').onclick=action(async()=>{knowledgeOffset+=50;await renderKnowledge();});

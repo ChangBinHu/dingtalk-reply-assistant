@@ -38,8 +38,8 @@
         <div class="panel-head"><h2>本地聊天知识库</h2><button id="knowledge-refresh" class="secondary">刷新</button></div>
         <p>从私聊和群聊整理业务规则、技术方案、解决过程。先在本机筛选，日程、寒暄、通话摘要及已识别的敏感凭据不保存正文。规则筛选可能遗漏或误判，可查看来源并删除。</p>
         <label class="check"><input type="checkbox" id="knowledge-enabled"> 持续接收全部私聊与群聊，增量整理知识（不触发额外回复提醒）</label>
-        <label class="check"><input type="checkbox" id="knowledge-share"> 允许生成回复时将最多 4 条相关知识片段交给 Codex</label>
-        <p class="muted">知识数据库与筛选处理都在本机；开启 Codex 引用后，相关片段会离开本机。与回复风格记忆独立，不上传整库，不等同于模型训练。</p>
+        <label class="check"><input type="checkbox" id="knowledge-share"> 允许 Codex 聚类总结业务上下文，并在生成回复时引用最多 4 个相关问题或知识片段</label>
+        <p class="muted">知识数据库与筛选处理都在本机；开启 Codex 引用后，筛选后的上下文会分批交给 Codex 总结，生成回复时会提供相关摘要和来源。与回复风格记忆独立，不上传整库，不等同于模型训练。</p>
         <button id="knowledge-save" class="primary">保存知识库设置</button>
         <p id="knowledge-storage" class="muted"></p>
       </section>
@@ -54,6 +54,9 @@
         <div class="panel-head"><h2>知识条目与来源</h2><button id="knowledge-export" class="secondary">导出当前搜索页</button></div>
         <label>搜索知识<input id="knowledge-search" placeholder="例如：退款、接口、配置"></label>
         <button id="knowledge-find" class="secondary">搜索</button>
+        <p id="knowledge-topic-status" class="muted"></p>
+        <div class="actions"><label>展示方式 <select id="knowledge-mode"><option value="topics">按问题总结</option><option value="fragments">原知识片段</option></select></label><button id="knowledge-summarize" class="secondary">总结 / 重试</button></div>
+        <p class="muted">初始化与增量统一按问题整理，同一会话内关联引用和上下文。开启“允许 Codex 引用”后，筛选后的业务上下文也会交给当前 Codex 聚类总结；关闭时仅本地保存。导入完成不代表问题总结已完成。</p>
         <div id="knowledge-items"></div>
         <div class="actions"><button id="knowledge-prev" class="secondary">上一页</button><button id="knowledge-next" class="secondary">下一页</button></div>
       </section>

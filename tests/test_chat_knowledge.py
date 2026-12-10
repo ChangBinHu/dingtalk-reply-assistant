@@ -91,3 +91,107 @@ class ChatKnowledgeTests(unittest.TestCase):
         msg=parse_event(event,knowledge=True)
         self.assertEqual(msg['timestamp'],'1796774400000')
         self.assertEqual(msg['key'],'m')
+
+    def test_domain_answer_and_adjacent_private_question(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db')
+            question=self.msg(key='q',kind='private',sender_id='other',text='zuoyebang.cc 域名下的站点打不开，要配置吗',timestamp='2026-11-02 18:58:00')
+            answer=self.msg(key='a',kind='private',sender_id='me',text='看到这个域名打不开，替换为 yekework.com',timestamp='2026-11-02 18:59:00')
+            kb.ingest(question);kb.ingest(answer)
+            rows=kb.context('corp:me','zuoyebang.cc 为啥不能用了')
+            self.assertTrue(rows)
+            self.assertIn('yekework.com',rows[0]['body'])
+            self.assertIn('q',rows[0]['body'])
+            self.assertNotIn('yukework.com',rows[0]['body'])
+
+    def test_domain_pair_reverse_history_order_and_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db')
+            kb.ingest(self.msg(key='a',kind='private',sender_id='me',text='看到这个域名打不开，替换为 yekework.com',timestamp='2026-11-02 18:59:00'))
+            kb.ingest(self.msg(key='q',kind='private',sender_id='other',text='zuoyebang.cc 站点打不开，要配置吗',timestamp='2026-11-02 18:58:00'))
+            self.assertTrue(kb.context('corp:me','zuoyebang.cc'))
+            self.assertEqual(kb.context('other','zuoyebang.cc'),[])
+
+    def test_exact_domain_outranks_recent_generic_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db')
+            kb.ingest(self.msg(key='old',text='域名迁移规则：zuoyebang.cc 替换为 yekework.com',timestamp='2020-01-01'))
+            for i in range(105):
+                kb.ingest(self.msg(key=str(i),text=f'接口配置说明{i}：当前不能使用临时接口，需要等待部署。'))
+            rows=kb.context('corp:me','zuoyebang.cc 为啥不能用了')
+            self.assertEqual(rows[0]['message_id'],'old')
+
+    def test_sample_binds_verified_account(self):
+        from assistant_app.service import Service
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            service=Service(Path(tmp))
+            with patch.object(service,'knowledge_profile',return_value='corp:me'):
+                task=service.sample('zuoyebang.cc 为啥不能用了')
+            self.assertEqual(task['profile'],'corp:me')
+            service.stop()
+
+    def test_explicit_quote_preserves_question_with_answer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db')
+            kb.ingest(self.msg(text='看到这个域名打不开，替换为 yekework.com',quoted=dict(messageId='q',conversationId='c',text='zuoyebang.cc 为什么打不开？')))
+            self.assertIn('显式引用',kb.context('corp:me','zuoyebang.cc')[0]['body'])
+
+    def test_does_not_link_different_chat_group_or_sensitive_question(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db')
+            for kind,target,text in [('private','elsewhere','zuoyebang.cc 打不开'),('group','c','zuoyebang.cc 打不开'),('private','c','zuoyebang.cc 打不开 password: abcsecret')]:
+                kb.ingest(self.msg(key=target+kind,kind=kind,target=target,sender_id='other',text=text,timestamp='2026-11-02 18:58:00'))
+            kb.ingest(self.msg(key='a',kind='private',sender_id='me',text='看到这个域名打不开，替换为 yekework.com',timestamp='2026-11-02 18:59:00'))
+            self.assertEqual(kb.context('corp:me','zuoyebang.cc'),[])
+            self.assertNotIn(b'abcsecret',Path(kb.path).read_bytes())
+
+    def test_trial_worker_uses_only_bound_current_account_knowledge(self):
+        import time
+        from assistant_app.service import Service
+        from unittest.mock import patch
+        class Analysis:
+            def __init__(self): self.configs=[]
+            def analyze(self, task, cfg, context):
+                self.configs.append(cfg)
+                return '',dict(summary='测试',reply='仅本地草稿'),{}
+        for changed in (False,True):
+            with tempfile.TemporaryDirectory() as tmp:
+                analysis=Analysis();service=Service(Path(tmp),analyzer=analysis)
+                service.config.save(dict(service.config.get(),knowledge_share=True,notifications=False))
+                service.chat_knowledge.ingest(self.msg(text='域名规则：zuoyebang.cc 替换为 yekework.com'))
+                with patch.object(service,'knowledge_profile',return_value='corp:me'):
+                    task=service.sample('zuoyebang.cc 为啥不能用了')
+                with patch.object(service.account_cache,'get',return_value=dict(corp_id='corp',user_id='other' if changed else 'me')):
+                    service.start(listen=False)
+                    try:
+                        deadline=time.monotonic()+3
+                        while not analysis.configs and time.monotonic()<deadline:time.sleep(.01)
+                        self.assertTrue(analysis.configs)
+                        self.assertEqual(bool(analysis.configs[0]['chat_knowledge']),not changed)
+                        self.assertEqual(task['source'],'sample')
+                    finally:
+                        service.stop();service.worker.join(3)
+
+    def test_domain_alias_prefers_migration_over_generic_and_recent_noise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db')
+            kb.ingest(self.msg(key='migration',text='zuoyebang.cc域名下站点打不开，域名迁移：替换为yekework.com',timestamp='2020-01-01'))
+            for i in range(110):kb.ingest(self.msg(key=str(i),text=f'Redis 配置说明{i}：访问网络需要权限，参考 https://docs.zuoyebang.com/redis',timestamp='2026-12-10'))
+            rows=kb.context('corp:me','zuoyebang域名为啥不能访问了')
+            self.assertEqual(rows[0]['message_id'],'migration')
+            self.assertEqual(kb.context('corp:me','unknownbrand域名不能访问了'),[])
+
+    def test_domain_next_to_chinese_is_recognized(self):
+        from assistant_app.chat_knowledge import DOMAIN
+        self.assertEqual(DOMAIN.findall('zuoyebang.cc域名迁移：替换为yekework.com'),['zuoyebang.cc','yekework.com'])
+
+    def test_topic_does_not_hide_more_relevant_unclustered_fragment(self):
+        from tests.test_topic_knowledge import Model,group
+        with tempfile.TemporaryDirectory() as tmp:
+            kb=ChatKnowledge(Path(tmp)/'kb.db')
+            kb.ingest(self.msg(key='redis',text='Redis配置：访问 docs.zuoyebang.com 的文档'))
+            kb.topics.update('corp:me',Model(lambda d:dict(groups=[group(['redis'],title='Redis文档',conclusion='访问 docs.zuoyebang.com')],ignored=[])))
+            kb.ingest(self.msg(key='migration',text='zuoyebang.cc 域名迁移：替换为 yekework.com'))
+            rows=kb.context('corp:me','zuoyebang域名为什么打不开')
+            self.assertEqual(rows[0]['message_id'],'migration')

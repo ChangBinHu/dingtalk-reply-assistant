@@ -149,6 +149,9 @@ def make_server(service, port=8765):
                     action=data.get('action')
                     if action in ('initialize','resume'):
                         service.knowledge_import.start(profile,data.get('start','1970-01-01'),resume=action=='resume')
+                    elif action=='summarize':
+                        import threading
+                        threading.Thread(target=service.update_topics,kwargs={'force':True},daemon=True).start()
                     elif action=='pause':
                         service.knowledge_import.pause()
                     elif action=='remove':
