@@ -106,9 +106,11 @@ class TopicKnowledge:
     def status(self,profile):
         with self.kb.db() as db:
             pending=db.execute("SELECT count(*) FROM topic_messages WHERE profile=? AND state='pending'",(profile,)).fetchone()[0]
+            total=db.execute("SELECT count(*) FROM topic_messages WHERE profile=? AND state!='deleted'",(profile,)).fetchone()[0]
             count=db.execute('SELECT count(*) FROM knowledge_topics WHERE profile=? AND deleted=0',(profile,)).fetchone()[0]
             job=db.execute('SELECT * FROM topic_jobs WHERE profile=?',(profile,)).fetchone()
-        return dict(pending=pending,count=count,active=self.lock.locked(),error=job['error'] if job else '')
+        return dict(pending=pending,total=total,processed=total-pending,count=count,active=self.lock.locked(),error=job['error'] if job else '',
+                    progress=self.kb.progress.view(('summary',profile),total-pending,total,running=not (job and job['error'])))
 
     def remove(self,profile,ident):
         with self.kb.db() as db:
@@ -145,6 +147,7 @@ class TopicKnowledge:
         if self.closed or not allowed() or not self.lock.acquire(False):return False
         try:
             self.seed(profile)
+            self.kb.progress.record(('summary',profile),self.status(profile)['processed'])
             with self.kb.db() as db:
                 job=db.execute('SELECT * FROM topic_jobs WHERE profile=?',(profile,)).fetchone()
                 if job and job['error'] and not force and time.time()-job['attempted']<60:return False
@@ -221,6 +224,7 @@ class TopicKnowledge:
                         db.execute('INSERT INTO knowledge_topics(id,profile,target,content,updated) VALUES (?,?,?,?,?)',(ident,profile,target,json.dumps(content,ensure_ascii=False),time.time()))
                     for mid in ids:db.execute("UPDATE topic_messages SET state='done',topic=? WHERE profile=? AND target=? AND mid=?",(ident,profile,target,mid))
                 for mid in ignored:db.execute("UPDATE topic_messages SET state='ignored',data='{}' WHERE profile=? AND target=? AND mid=?",(profile,target,mid))
+            self.kb.progress.record(('summary',profile),self.status(profile)['processed'])
             return True
         except (ValueError,RuntimeError,OSError,TypeError,KeyError):
             with self.kb.db() as db:db.execute('INSERT OR REPLACE INTO topic_jobs VALUES (?,?,?)',(profile,time.time(),'问题总结失败，保留原知识，稍后自动重试'))

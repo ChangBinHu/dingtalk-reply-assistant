@@ -67,3 +67,9 @@ uv python install cpython-3.13.12-macos-aarch64-none --install-dir .build/python
 正式流程失败即停止，不回退到自签名；成功前不得发布为稳定版本。发布前还应在另一台干净 Mac 完成安装、账号授权、目录选择、灰字滚动、普通输入、首次回车只填入、退出重启和升级权限保留测试。正式证书变更可能需要一次辅助功能重新授权。
 
 参考：[Apple 分发与公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)、[PyInstaller 许可证例外](https://www.pyinstaller.org/en/stable/license.html)。
+
+## 近期聊天与回复依据
+
+生成草稿前先理解同会话近期聊天及引用链，包含用户自己的相关回复；按话题筛选后，将原问题和原文检索线索用于知识库召回。后台审核详情可展开查看实际采用的上下文与检索问题。筛选仍可能遗漏或误判，发送前请核对。
+
+初始化及策略重建显示分阶段进度、处理数量和预计剩余时间。历史总量未知时显示已处理数量；速度采样不足、暂停或等待重试时暂不估算。重建的源处理与模型总结分别估算，不把当前阶段剩余时间当作整个任务完成时间。

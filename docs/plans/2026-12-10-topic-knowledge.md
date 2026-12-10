@@ -1,5 +1,7 @@
 # 按问题聚类的聊天知识 Implementation Plan
 
+> 本文为阶段性实施记录；当前完整行为与限制见 [聊天知识库核心设计与策略](../chat-knowledge-design.md)。
+
 **Goal:** 历史初始化、增量接收统一关联上下文并按问题总结，来源可追溯，不发送消息。
 **Architecture:** SQLite 持久化筛选后的业务消息、问题、消息归属和待处理状态。同账号同会话内给 Codex 有界上下文，显式引用优先，语义聚类置信度不足则独立保留。跨会话不合并。生成摘要使用已有知识引用开关，关闭时仅本地入库。问题记录背景、结论、未决项、变化、引用来源。摘要失败可重试，重启不丢进度，删除不复活。
 **Tech Stack:** Python / SQLite / existing Codex JSON-schema client / browser management UI.

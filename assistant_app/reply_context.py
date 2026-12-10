@@ -1,14 +1,17 @@
 """Bounded, same-conversation reply-chain context; no inferred quote links."""
 import subprocess,json
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs,urlsplit
 from .message_images import details
 from .dingtalk import prefix,conversation_link
 
 
 def projection(m,relation):
+    from .chat_knowledge import SENSITIVE
+    text=str(m.get('text',''))
+    if SENSITIVE.search(text):text='[敏感内容已省略]'
     return dict(message_id=m.get('messageId',''),sender_id=m.get('senderId',''),sender=m.get('sender',''),
-        time=m.get('createTime',''),text=str(m.get('text',''))[:2500],relation=relation,
+        time=m.get('createTime',''),text=text[:1200],relation=relation,
         quoted_id=(m.get('quotedMessage') or {}).get('messageId',''))
 
 def nearby(task,current):
@@ -52,17 +55,39 @@ def load_context(task):
                 if quoted.get('conversationId')==cid:result['quotes'].append(projection(quoted,'原消息携带的引用片段'))
                 result['notes'].append('引用详情暂不可读取，仅使用已提供的片段');break
         if len(result['quotes'])==3 and node.get('quotedMessage'):result['notes'].append('引用链超过3层，未继续追溯')
-        participants={m['sender_id'] for m in [result['current']]+result['quotes'] if m['sender_id']}
         try:
             rows=nearby(task,current)
             for m in sorted(rows,key=lambda x:x.get('createTime','')):
                 if m.get('conversationId')!=cid or m.get('messageId') in seen:continue
                 if not m.get('createTime') or m['createTime']>current.get('createTime',''):continue
-                quote_id=(m.get('quotedMessage') or {}).get('messageId')
-                if m.get('senderId') not in participants and quote_id not in seen:continue
+                # Include both sides of private chats and group candidates; routing selects the topic.
+                try:
+                    if datetime.strptime(current['createTime'],'%Y-%m-%d %H:%M:%S')-datetime.strptime(m['createTime'],'%Y-%m-%d %H:%M:%S')>timedelta(hours=24):continue
+                except ValueError:continue
+                if not m.get('messageId'):continue
+                seen.add(m['messageId'])
                 result['nearby'].append(projection(m,'邻近候选，非确定回复关系'))
             result['nearby']=result['nearby'][-12:]
         except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):result['notes'].append('邻近消息暂不可读取')
     except (ValueError,RuntimeError,OSError,KeyError,TypeError,subprocess.TimeoutExpired):
         result['notes'].append('未能核实当前会话上下文，不据此推断回复关系')
     return result,sources
+
+
+def select_context(conversation, planning):
+    """Only model-selected, known IDs survive; explicit quotes always retain priority."""
+    selected=planning.get('context_message_ids',[])
+    selected={x for x in selected if isinstance(x,str)} if isinstance(selected,list) else set()
+    return dict(conversation,nearby=[m for m in conversation['nearby'] if m['message_id'] in selected][:8])
+
+
+def retrieval_query(text, conversation, planning):
+    """Expand using verbatim terms only, never model-invented entities or facts."""
+    corpus='\n'.join(m['text'] for m in conversation['quotes']+conversation['nearby'])
+    terms=planning.get('knowledge_terms',[])
+    terms=terms if isinstance(terms,list) else []
+    grounded=[]
+    for term in terms[:12]:
+        if isinstance(term,str) and 2<=len(term.strip())<=80 and term.strip().casefold() in corpus.casefold():
+            if term.strip() not in grounded:grounded.append(term.strip())
+    return text[:4000]+('\n上下文检索线索：'+' '.join(grounded) if grounded else '')

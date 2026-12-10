@@ -1,5 +1,6 @@
 """Resumable account-scoped rebuild; keep serving old knowledge until commit."""
 import json
+from contextlib import closing
 import threading
 import sqlite3
 import time
@@ -38,11 +39,27 @@ class KnowledgeRebuild:
             db.execute('INSERT OR REPLACE INTO knowledge_rebuilds VALUES (?,?)', (profile, json.dumps(job)))
 
     def status(self, profile):
+        with self.kb._lock:
+            return self._status(profile)
+
+    def _status(self, profile):
         job = self.job(profile)
         with self.kb.db() as db:
             r = db.execute('SELECT version FROM knowledge_versions WHERE profile=?', (profile,)).fetchone()
             total = db.execute('SELECT count(*) FROM knowledge_rebuild_inputs WHERE run=?', (job.get('run',''),)).fetchone()[0]
-        return dict(job, current_version=STRATEGY_VERSION, applied_version=r[0] if r else '旧版 / 未重建',
+        detail={}
+        if job.get('run') and self.path(job['run']).exists():
+            # Read only: progress polling must never recreate or advance a staging database.
+            with closing(sqlite3.connect('file:'+str(self.path(job['run']))+'?mode=ro',uri=True)) as stage:
+                n=stage.execute("SELECT count(*),sum(state='pending') FROM topic_messages WHERE profile=? AND state!='deleted'",(profile,)).fetchone()
+            detail=dict(total=n[0],pending=n[1] or 0,processed=n[0]-(n[1] or 0))
+        elif job['status']=='complete':
+            detail=dict(total=job.get('summary_total',0),pending=0,processed=job.get('summary_total',0))
+        running=job['status']=='running' and not job.get('error') and job.get('retry_at',0)<=time.time()
+        progress=self.kb.progress.view(('replay',profile,job.get('run')),job.get('processed',0),total,running=running,complete=job['status']=='complete')
+        shadow=self.shadows.get(job.get('run'))
+        summary=shadow.progress.view(('summary',profile),detail.get('processed',0),detail.get('total',0),running=running,complete=job['status']=='complete') if shadow else dict(done=detail.get('processed',0),total=detail.get('total',0),eta_seconds=0 if job['status']=='complete' else None)
+        return dict(job, progress=progress,summary_progress=summary, current_version=STRATEGY_VERSION, applied_version=r[0] if r else '旧版 / 未重建',
                     needs_rebuild=not r or r[0] != STRATEGY_VERSION, total=total)
 
     def path(self, run):
@@ -120,6 +137,9 @@ class KnowledgeRebuild:
                 raise ValueError('没有可继续的重建任务')
             if job.get('version') != STRATEGY_VERSION:
                 raise ValueError('任务策略已更新，请安装对应版本完成旧任务后再次重建')
+            self.kb.progress.reset(('replay',profile,job['run']),job.get('processed',0))
+            shadow=self.shadows.get(job['run'])
+            if shadow:shadow.progress.reset(('summary',profile),shadow.topics.status(profile)['processed'])
             job.update(status='running' if resume else 'paused',error='',retry_at=0)
             self.save(profile,job)
 
@@ -143,6 +163,7 @@ class KnowledgeRebuild:
             if job['version'] != STRATEGY_VERSION:
                 raise ValueError('strategy changed')
             shadow = self.shadow(job)
+            self.kb.progress.record(('replay',profile,job['run']),job['processed'])
             with self.kb.db() as db:
                 rows = db.execute('SELECT * FROM knowledge_rebuild_inputs WHERE run=? AND seq>? ORDER BY seq LIMIT ?',
                                   (job['run'],job['cursor'],batch)).fetchall()
@@ -156,7 +177,11 @@ class KnowledgeRebuild:
                     job.update(cursor=row['seq'],processed=job['processed']+1,phase='replay')
                     self.save(profile,job)
             if rows:
+                self.kb.progress.record(('replay',profile,job['run']),job['processed'])
                 return True
+            with self.kb._lock:
+                if not self.allowed(profile,job,allowed):return False
+                job['phase']='summarize';self.save(profile,job)
             ok = shadow.topics.update(profile,model,allowed=lambda:self.allowed(profile,job,allowed))
             if not self.allowed(profile,job,allowed):
                 return False
@@ -164,7 +189,7 @@ class KnowledgeRebuild:
             with self.kb._lock:
                 if not self.allowed(profile,job,allowed):
                     return False
-                job.update(phase='summarize',pending=status['pending'],topics=status['count'],error=status['error'])
+                job.update(phase='summarize',pending=status['pending'],summary_total=status['total'],topics=status['count'],error=status['error'])
                 if status['error']:
                     job.update(retry_at=time.time()+60)
                 self.save(profile,job)

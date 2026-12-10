@@ -130,8 +130,9 @@ class KnowledgeImport:
                 except (ValueError,TypeError):raise ValueError('开始日期需要 YYYY-MM-DD')
                 now=datetime.now(ZoneInfo('Asia/Shanghai'))
                 if begin.date()>now.date():raise ValueError('开始日期不能晚于今天')
-                job=dict(start=start+' 00:00:00',end=now.strftime('%Y-%m-%d %H:%M:%S'),cursor='0',scanned=0,stored=0,filtered=0,duplicates=0,pages=0)
+                job=dict(started=time.time(),start=start+' 00:00:00',end=now.strftime('%Y-%m-%d %H:%M:%S'),cursor='0',scanned=0,stored=0,filtered=0,duplicates=0,pages=0)
             job.update(status='running',error='',error_category='',retry_attempt=0,next_retry_at=0);self.knowledge.save_job(profile,job)
+            self.knowledge.progress.reset(('import',profile),job.get('scanned',0))
             self.cancel=threading.Event()
             self.thread=threading.Thread(target=self.run,args=(profile,job,self.cancel),daemon=True,name='knowledge-import')
             self.thread.start()
@@ -180,8 +181,9 @@ class KnowledgeImport:
                 seen.add(job['cursor']);job['pages']+=1;job['scanned']+=len(page['messages'])+page.get('skipped_no_text',0)
                 job['skipped_no_text']=job.get('skipped_no_text',0)+page.get('skipped_no_text',0)
                 for key,n in counts.items():job[key]+=n
+                self.knowledge.progress.record(('import',profile),job['scanned'])
                 if not page['has_more']:
-                    job['status']='complete';self.knowledge.save_job(profile,job);return
+                    job.update(status='complete',finished=time.time());self.knowledge.save_job(profile,job);return
                 job['cursor']=next_cursor;self.knowledge.save_job(profile,job)
                 cancel.wait(self.page_delay)
             job.update(status='paused',error='',retry_attempt=0)

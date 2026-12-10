@@ -46,6 +46,8 @@ class ChatKnowledge:
         self.path = str(path)
         self._recent = OrderedDict()
         self._lock = threading.RLock()
+        from .knowledge_progress import ProgressMeter
+        self.progress = ProgressMeter()
         with self.db() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS entries (
                 id TEXT PRIMARY KEY, profile TEXT NOT NULL, target TEXT NOT NULL,

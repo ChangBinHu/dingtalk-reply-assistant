@@ -91,3 +91,13 @@ class RebuildTests(unittest.TestCase):
         job=self.kb.rebuild.job('p');self.kb.rebuild.path(job['run']).unlink()
         self.kb=ChatKnowledge(self.path);self.finish()
         self.assertEqual(len(self.kb.search('p')),1)
+
+    def test_live_progress_includes_pending_during_replay_and_is_read_only(self):
+        self.add('a');self.add('b');self.kb.rebuild.start('p')
+        job=self.kb.rebuild.job('p');self.assertFalse(self.kb.rebuild.path(job['run']).exists())
+        self.kb.rebuild.status('p');self.assertFalse(self.kb.rebuild.path(job['run']).exists())
+        self.kb.rebuild.step('p',self.model,batch=1)
+        status=self.kb.rebuild.status('p')
+        self.assertEqual(status['progress']['done'],1);self.assertEqual(status['progress']['total'],2)
+        self.assertEqual(status['summary_progress']['total'],1);self.assertEqual(status['summary_progress']['done'],0)
+        self.finish();status=self.kb.rebuild.status('p');self.assertEqual(status['summary_progress']['done'],2)

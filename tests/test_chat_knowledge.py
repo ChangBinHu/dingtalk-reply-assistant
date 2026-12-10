@@ -153,7 +153,8 @@ class ChatKnowledgeTests(unittest.TestCase):
         class Analysis:
             def __init__(self): self.configs=[]
             def analyze(self, task, cfg, context):
-                self.configs.append(cfg)
+                lookup=cfg.get('_knowledge_lookup')
+                self.configs.append(dict(cfg,chat_knowledge=lookup(task['text']) if callable(lookup) else []))
                 return '',dict(summary='测试',reply='仅本地草稿'),{}
         for changed in (False,True):
             with tempfile.TemporaryDirectory() as tmp:

@@ -48,12 +48,12 @@
         <p>分页导入当前账号允许读取的历史私聊、群聊。可读取范围受钉钉权限、搜索权益及历史保留范围限制，不承诺覆盖已删除或不可访问的记录。只保存筛选后的知识片段和来源。</p>
         <label>开始日期（默认尝试全部可读取历史）<input id="knowledge-start" type="date" value="1970-01-01"></label>
         <div class="actions"><button id="knowledge-init" class="primary">初始化知识库</button><button id="knowledge-pause" class="secondary">暂停</button><button id="knowledge-resume" class="secondary">继续 / 重试</button></div>
-        <p id="knowledge-progress" role="status" aria-live="polite"></p>
+        <p id="knowledge-progress" role="status" aria-live="polite"></p><div id="knowledge-import-bars" class="knowledge-bars"></div>
       </section>
       <section class="settings-card">
         <h2>按最新策略重建</h2>
         <p>重新处理本地保留的业务消息与来源，完成前继续使用旧知识。保留手动删除记录，新消息会补入重建结果。旧策略未保存的消息无法从本地恢复；如需补查，请使用上方历史初始化，受钉钉历史可见范围限制。</p>
-        <p id="knowledge-rebuild-status" role="status" aria-live="polite"></p>
+        <p id="knowledge-rebuild-status" role="status" aria-live="polite"></p><div id="knowledge-rebuild-bars" class="knowledge-bars"></div>
         <div class="actions"><button id="knowledge-rebuild" class="primary">按最新策略重建</button><button id="knowledge-rebuild-pause" class="secondary">暂停重建</button><button id="knowledge-rebuild-resume" class="secondary">继续 / 重试重建</button></div>
       </section>
       <section class="settings-card">

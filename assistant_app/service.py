@@ -355,6 +355,7 @@ class Service:
         job=self.chat_knowledge.job(profile)
         if job.get('status')=='running' and not (self.knowledge_import.thread and self.knowledge_import.thread.is_alive()):
             job['status']='paused';self.chat_knowledge.save_job(profile,job)
+        job['progress']=self.chat_knowledge.progress.view(('import',profile),job.get('scanned',0),running=job['status']=='running' and not job.get('next_retry_at'),complete=job['status']=='complete')
         return dict(rebuild=self.chat_knowledge.rebuild.status(profile),topics=self.chat_knowledge.topics.list(profile,query,offset=offset),topic_status=self.chat_knowledge.topics.status(profile),stats=self.chat_knowledge.stats(profile),job=job,entries=self.chat_knowledge.search(profile,query,offset=offset),
                     incremental=self.knowledge_status,enabled=self.config.get()['knowledge_enabled'],share=self.config.get()['knowledge_share'])
 
@@ -415,7 +416,8 @@ class Service:
                 memory_profile = account.get('corp_id', '')+':'+account.get('user_id', '')
                 eligible = account.get('user_id') and task['profile'] in (account.get('corp_id'), memory_profile)
                 cfg['reply_style'] = self.memory.context(dict(task, profile=memory_profile)) if cfg.get('memory_enabled') and eligible else {}
-                cfg['chat_knowledge'] = self.chat_knowledge.context(memory_profile,task['text']) if cfg.get('knowledge_share') and eligible else []
+                cfg['chat_knowledge'] = []
+                cfg['_knowledge_lookup'] = (lambda query: self.chat_knowledge.context(memory_profile,query)) if cfg.get('knowledge_share') and eligible else None
                 result = self.analyzer.analyze(task, cfg, self.store.context(task))
                 if result is None:
                     self.store.needs_project(task['id'])

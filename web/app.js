@@ -72,6 +72,7 @@ function renderDetail() {
     if(snap.conversation_context) {
       const c=snap.conversation_context;const box=el('details');box.append(el('summary','','本次采用的会话上下文'));
       for(const m of [c.current,...(c.quotes||[]),...(c.nearby||[])].filter(Boolean))box.append(el('p','muted',m.relation+' · '+m.sender+' · '+m.time),el('pre','',m.text));
+      if(snap.knowledge_query)box.append(el('p','muted','本次知识检索问题'),el('pre','',snap.knowledge_query));
       for(const note of c.notes||[])box.append(el('p','muted',note));body.append(box);
     }
     if(t.analysis.needs_reply===false)body.append(el('p','muted','根据本次分析，无需继续回复。'));
@@ -260,6 +261,26 @@ $('memory-refresh').onclick=action(renderMemory);
 $('memory-sync').onclick=action(async()=>{await api('/api/memory',{action:'sync'});toast('已开始检查，稍后刷新样本');});
 $('memory-clear').onclick=action(async()=>{if(!confirm('清空所有回复样本？将从现在重新积累，不恢复旧样本。'))return;await api('/api/memory',{action:'clear'});await renderMemory();});
 
+function knowledgeDuration(seconds) {
+  if(!Number.isFinite(seconds))return '暂不可用';
+  const n=Math.max(0,Math.ceil(seconds));
+  if(n<60)return n+' 秒';
+  if(n<3600)return Math.ceil(n/60)+' 分钟';
+  return Math.floor(n/3600)+' 小时 '+Math.ceil(n%3600/60)+' 分钟';
+}
+function knowledgeBar(title, metric={}, status='running', note='', complete=false) {
+  const row=el('div','knowledge-progress-row');
+  const known=Number.isFinite(metric.total)&&metric.total>0;
+  const done=metric.done||0;
+  const pct=complete?100:known?Math.min(100,done/metric.total*100):null;
+  row.append(el('strong','',title),el('span','knowledge-progress-count',known?done+' / '+metric.total+' 条 · '+pct.toFixed(1)+'%':'已处理 '+done+' 条 · '+(complete?'阶段完成':'总量尚未确定')));
+  const bar=el('progress');bar.max=100;bar.setAttribute('aria-label',title);
+  if(pct!==null)bar.value=pct;else if(status!=='running')bar.value=0;
+  row.append(bar);
+  let eta=complete?'阶段完成':status==='paused'?'已暂停，恢复后重新估算':status==='failed'?'等待重试，暂不估算':status==='waiting'?'等待开始 / 授权，暂不估算':status==='retry'?'正在重试，暂不估算':!known?'剩余时间暂无法估算（总量未知）':Number.isFinite(metric.eta_seconds)?'预计剩余约 '+knowledgeDuration(metric.eta_seconds):'剩余时间估算中';
+  const speed=metric.rate_per_minute&&status==='running'?'约 '+Math.round(metric.rate_per_minute)+' 条 / 分钟 · ':'';
+  row.append(el('p','muted',speed+eta+(note?' · '+note:'')));return row;
+}
 let knowledgeOffset=0, knowledgeRows=[], knowledgeDirty=false, knowledgeLoading=false;
 for(const id of ['knowledge-enabled','knowledge-share'])$(id).onchange=()=>{knowledgeDirty=true;};
 $('nav-knowledge').onclick=()=>setView('knowledge');
@@ -281,7 +302,19 @@ async function renderKnowledge(){
   $('knowledge-topic-status').textContent='已整理 '+(ts.count||0)+' 个问题 · '+(ts.pending||0)+' 条业务上下文待总结 · '+(!data.share?'未开启 Codex 引用，仅本地保存':ts.active?'正在聚类总结':ts.error||'自动分批整理')+'。';
   $('knowledge-summarize').disabled=!data.share||ts.active;
   const rb=data.rebuild||{}, rebuilding=['running','paused','failed'].includes(rb.status);
-  $('knowledge-rebuild-status').textContent='当前策略 '+(rb.current_version||'')+' · 已应用 '+(rb.applied_version||'')+' · '+(rb.needs_rebuild?'可按最新策略重建':'已使用最新策略')+'。'+({idle:'尚未重建',running:'重建中，旧库仍可使用',paused:'已暂停',failed:'重建中断',complete:'重建完成，已切换'}[rb.status]||'')+'；已处理 '+(rb.processed||0)+' / '+(rb.total||0)+' 条本地来源，待总结 '+(rb.pending||0)+' 条。'+(rb.error||'');
+  $('knowledge-rebuild-status').textContent='当前策略 '+(rb.current_version||'')+' · 已应用 '+(rb.applied_version||'')+' · '+(rb.needs_rebuild?'可按最新策略重建':'已使用最新策略')+'。'+({idle:'尚未重建',running:'重建中，旧库仍可使用',paused:'已暂停',failed:'重建中断',complete:'重建完成，已切换'}[rb.status]||'')+'；'+({replay:'正在筛选本地来源',summarize:'正在 AI 聚类与证据检查',complete:'新知识已切换'}[rb.phase]||'')+'。'+(rb.error||'');
+  const elapsed=(job)=>job.started?'历时 '+knowledgeDuration((job.finished||Date.now()/1000)-job.started)+'（含暂停与等待）':job.status==='idle'?'尚未开始':'旧任务未记录开始时间';
+  const importStatus=retry?'retry':j.status==='idle'?'waiting':j.status;
+  const summaryStatus=!data.share||rebuilding?'waiting':ts.error?'retry':'running';
+  $('knowledge-import-bars').replaceChildren(
+    knowledgeBar('1. 读取历史与筛选入库',j.progress||{done:j.scanned||0},importStatus,elapsed(j),j.status==='complete'),
+    knowledgeBar('2. AI 聚类与证据检查',ts.progress||{},summaryStatus,rebuilding?'当前由独立重建任务处理':'按当前已发现上下文统计，后续消息会增加总量',j.status==='complete'&&!ts.pending&&!ts.active&&!rebuilding)
+  );
+  const rbStatus=rb.status==='idle'?'waiting':!data.share&&rb.status==='running'?'waiting':rb.error||rb.retry_at>Date.now()/1000?'retry':rb.status;
+  $('knowledge-rebuild-bars').replaceChildren(
+    knowledgeBar('1. 来源重放与筛选',rb.progress||{done:rb.processed||0,total:rb.total},rbStatus,elapsed(rb),rb.status==='complete'||rb.phase==='summarize'&&rb.processed>=rb.total),
+    knowledgeBar('2. AI 聚类与证据检查',rb.summary_progress||{},rb.phase==='replay'?'waiting':rbStatus,rb.phase==='replay'?'来源尚在处理，当前数量不是最终总量':'预计时间仅对应本阶段，全部完成后切换',rb.status==='complete')
+  );
   $('knowledge-rebuild').disabled=!data.share||(rebuilding&&rb.version===rb.current_version);
   $('knowledge-rebuild-pause').disabled=rb.status!=='running';
   $('knowledge-rebuild-resume').disabled=!data.share||!['paused','failed'].includes(rb.status);

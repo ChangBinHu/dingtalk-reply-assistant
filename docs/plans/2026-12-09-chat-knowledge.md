@@ -1,5 +1,7 @@
 # 本地聊天知识库 Implementation Plan
 
+> 本文为阶段性实施记录；当前完整行为与限制见 [聊天知识库核心设计与策略](../chat-knowledge-design.md)。
+
 > 使用 executing-plans 顺序执行；用户已确认允许相关知识片段交给 Codex 生成回复。
 
 **Goal:** 后台独立聊天知识库，历史初始化、全部群聊/私聊增量、本地筛选存储、受控引用。

@@ -4,6 +4,8 @@
 
 独立安装包内置冻结的 Python 后台与网页资源。Swift `BackendLauncher` 先检查本地健康接口，再启动自己的后台子进程；退出 App 时只停止该子进程，复用的已有后台不受影响。源码开发仍可使用 LaunchAgent。初次安装无个人项目、监听关闭，用户在配置引导中接入自己的账号与目录。分发与公证状态见 [安装与分发](distribution.md)。
 
+聊天知识库的当前建库、证据质量、联合检索、重建和进度策略详见 [聊天知识库核心设计与策略](chat-knowledge-design.md)。该文区分已实现能力与后续方向。
+
 ## 整体架构图
 
 ```mermaid
@@ -21,6 +23,9 @@ flowchart TB
             receive["消息监听与过滤<br/>私聊 / 群 @我 / @所有人<br/>排除本人发送 · 消息去重"]
             jobs["Service<br/>任务队列 / 分析工作线程"]
             analyze["Analyzer<br/>意图识别 / 项目路由<br/>代码检索 / 回复生成 / 引用校验"]
+            knowledge["聊天知识整理<br/>历史初始化 / 独立增量<br/>规则过滤 / 按问题总结 / 证据检查"]
+            retrieval["联合检索<br/>问题总结 + 原知识片段<br/>排序去重 · 最多4条"]
+            rebuild["版本化重建<br/>暂存库 / 断点重放 / 完成后切换"]
             learn["风格记忆采集<br/>有界轮询相关会话<br/>本人身份 / 引用关联 / AI 样本过滤"]
             api["本机 HTTP API<br/>127.0.0.1:8765<br/>Host / Origin / 写请求令牌校验"]
             send["网页发送入口<br/>显式确认 / 草稿版本校验 / 发送状态记录"]
@@ -30,6 +35,7 @@ flowchart TB
             config[("config.json<br/>项目 / 监听 / 提醒 / 风格偏好")]
             tasks[("tasks.db · SQLite<br/>原消息 / 任务 / 草稿 / 分析快照")]
             memory[("memory.db · SQLite<br/>确认样本 / 待确认样本 / 去重标记")]
+            kb[("chat-knowledge.db · SQLite<br/>业务上下文 / 问题总结 / 来源 / 任务状态")]
             repos["本地项目目录<br/>Crushie 等多个项目 · 只读检索"]
         end
 
@@ -41,6 +47,16 @@ flowchart TB
     ding <-->|"账号授权接口"| dws
     ding <-->|"收发消息"| client
     dws -->|"消息事件"| receive
+    dws -->|"只读历史与全部聊天知识事件"| knowledge
+    config --> knowledge
+    knowledge <--> kb
+    knowledge <-->|"授权后分批聚类总结"| codex
+    kb --> retrieval
+    jobs -->|"当前问题文本与核验账号"| retrieval
+    retrieval -->|"相关知识及来源"| analyze
+    kb <--> rebuild
+    api <--> rebuild
+    api <--> kb
     receive --> jobs
     jobs <--> tasks
     config --> jobs
@@ -49,7 +65,7 @@ flowchart TB
     repos -->|"有限代码片段与版本快照"| analyze
     memory -->|"同账号、同聊天类型的确认样本"| analyze
     analyze <-->|"结构化规划 / 分析结果"| codex
-    codex <-->|"消息、必要代码片段、风格参考"| cloud
+    codex <-->|"消息、必要代码/文档、业务知识、风格参考及总结批次"| cloud
     analyze -->|"分析结论与候选回复"| tasks
 
     tasks -->|"待处理会话范围"| learn
@@ -84,6 +100,8 @@ flowchart TB
 | 群聊建议 | 从提醒进入，绑定点击的任务、账号、目标群及解析群名，再核对窗口和原消息。手动切进群时，仅在完整原消息唯一匹配并重新解析核对目标群后恢复建议，不会仅凭群名匹配。 |
 | 风格学习 | 检查助手正在处理的私聊和群聊，只采集启用后的本人已发送回复。明确引用原任务的消息自动学习；无引用且只有一个候选问题的消息先待确认；歧义跳过。 |
 | 记忆使用 | 使用同账号、同聊天类型的最多 4 条确认样本及用户偏好，参考措辞和表达；旧样本不是当前业务事实，也不能成为执行指令。 |
+| 聊天知识 | 历史与增量共用规则入库；授权后同会话按问题总结，检查事实引用。当前账号内联合检索总结和原片段，最多4条交给模型。 |
+| 知识重建 | 按策略版本在独立暂存库重放，保留删除标记、追平增量，完成后事务切换；阶段数量与ETA分开展示。 |
 | 网页发送 | 网页保留独立的“审核并发送”能力，必须显式确认，校验任务及草稿版本后才调用 DWS；结果不明时记录待核实状态，不自动重发。 |
 
 ## 模块与代码
@@ -96,6 +114,7 @@ flowchart TB
 | 意图识别、项目路由、检索与模型调用 | [`assistant_app/analysis.py`](../assistant_app/analysis.py) |
 | 持久化任务、状态与版本检查 | [`assistant_app/store.py`](../assistant_app/store.py) |
 | 风格样本、确认、删除与筛选 | [`assistant_app/memory.py`](../assistant_app/memory.py) |
+| 聊天知识核心策略 | [设计说明](chat-knowledge-design.md)、[`chat_knowledge.py`](../assistant_app/chat_knowledge.py)、[`topic_knowledge.py`](../assistant_app/topic_knowledge.py)、[`knowledge_retrieval.py`](../assistant_app/knowledge_retrieval.py) |
 | 本机 API 与配置 | [`assistant_app/server.py`](../assistant_app/server.py)、[`assistant_app/config.py`](../assistant_app/config.py) |
 | 网页管理与审核 | [`web/index.html`](../web/index.html)、[`web/app.js`](../web/app.js)、[`web/style.css`](../web/style.css) |
 | 桌面提醒与会话跳转 | [`native/DesktopAssistant.swift`](../native/DesktopAssistant.swift) |
@@ -104,6 +123,7 @@ flowchart TB
 ## 数据和边界
 
 - 本机状态目录：`~/Library/Application Support/DingCodeAssistant/`；任务、配置和记忆不放在源码仓库里。
+- 聊天知识存储在本机且按账号隔离，但未加应用层数据库加密。授权后筛选上下文会交给 Codex 总结，召回知识会用于生成回复；不是完全离线或完整聊天归档。当前召回是规则关键词匹配，没有向量检索。
 - 风格记忆是样本检索与提示上下文，不是模型微调，也不是完全离线推理。模型服务会接收当前消息、必要的代码片段和选中的风格参考。
 - 模型不能使用钉钉发送工具，不能自行执行代码或操作输入框。所有发送由用户在钉钉中手动完成，或通过网页明确确认。
 - 本人发出的消息不进入回复任务队列；记忆采集独立查询相关会话，不依赖误建“回复自己”的任务。
