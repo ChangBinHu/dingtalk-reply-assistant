@@ -110,10 +110,11 @@ class Store:
 
     def finish_analysis(self, task_id, analysis, snapshot):
         reply = analysis.get('reply', '').strip()
-        if not reply:
+        no_reply=analysis.get('needs_reply') is False
+        if not reply and not no_reply:
             raise ValueError('模型未生成回复草稿')
         return self.update(task_id, {'analyzing'}, {
-            'status': 'review', 'draft': reply, 'analysis': json.dumps(analysis, ensure_ascii=False),
+            'status': 'resolved' if no_reply else 'review', 'draft': '' if no_reply else reply, 'analysis': json.dumps(analysis, ensure_ascii=False),
             'snapshot': json.dumps(snapshot, ensure_ascii=False), 'error': ''})
 
     def needs_project(self, task_id):
@@ -123,7 +124,7 @@ class Store:
         return self.update(task_id, {'queued', 'analyzing'}, {'status': 'failed', 'error': str(error)[:1000]})
 
     def requeue(self, task_id, version, project_id):
-        return self.update(task_id, {'review', 'failed', 'needs_project', 'queued'},
+        return self.update(task_id, {'review', 'failed', 'needs_project', 'queued', 'resolved'},
                            {'status': 'queued', 'project_id': project_id, 'draft': '', 'analysis': '{}', 'error': ''}, version)
 
     def edit_draft(self, task_id, version, text):

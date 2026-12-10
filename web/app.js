@@ -69,6 +69,13 @@ function renderDetail() {
     body.append(refs);
     if(t.analysis.uncertainties?.length) body.append(el('div','uncertainties','仍需核实：\n'+t.analysis.uncertainties.join('\n')));
     const snap=t.snapshot;
+    if(snap.conversation_context) {
+      const c=snap.conversation_context;const box=el('details');box.append(el('summary','','本次采用的会话上下文'));
+      for(const m of [c.current,...(c.quotes||[]),...(c.nearby||[])].filter(Boolean))box.append(el('p','muted',m.relation+' · '+m.sender+' · '+m.time),el('pre','',m.text));
+      for(const note of c.notes||[])box.append(el('p','muted',note));body.append(box);
+    }
+    if(t.analysis.needs_reply===false)body.append(el('p','muted','根据本次分析，无需继续回复。'));
+    if(snap.images && snap.images.status!=='none')body.append(el('p',snap.images.status==='ready'?'muted':'uncertainties',snap.images.note));
     if(snap.chat_knowledge?.length) {const k=el('details');k.append(el('summary','','本次交给 Codex 的历史知识片段'));for(const item of snap.chat_knowledge)k.append(el('p','muted',(item.sender||'历史来源')+' · '+item.timestamp),el('pre','',item.body));body.append(k);}
     if(snap.path) {
     for(const source of snap.sources||[snap])body.append(el('p','muted',(source.name?source.name+' · ':'')+(source.kind==='knowledge'?'本地知识库 · '+source.basis:'本地代码 · '+(source.branch||'未知分支')+' · '+(source.commit?.slice(0,9)||'无提交信息')+(source.dirty===null?' · 修改状态未知':source.dirty?' · 含未提交改动':'')+'。不代表线上部署版本。')));
@@ -87,7 +94,7 @@ function renderDetail() {
     }
     area.append(actions); body.append(area);
   }
-  if(['review','failed','needs_project','queued'].includes(t.status)) {
+  if(['review','failed','needs_project','queued','resolved'].includes(t.status)) {
     const row=el('div','actions'), select=el('select'); select.setAttribute('aria-label','选择分析项目');
     const automatic=el('option','','自动匹配资料来源'); automatic.value=''; select.append(automatic);
     for(const p of state.config.projects){const option=el('option','',p.name);option.value=p.id;select.append(option);}select.value=t.project_id;

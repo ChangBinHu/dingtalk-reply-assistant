@@ -37,6 +37,20 @@ class HttpTests(unittest.TestCase):
         return {'Content-Type': 'application/json', 'X-Assistant-Token': self.service.token,
                 'Origin': f'http://127.0.0.1:{self.port}'}
 
+    def test_task_list_keeps_only_image_matching_context(self):
+        from unittest.mock import patch
+        row={'id':'image','text':'[图片消息](mediaId=x)','draft':'reply','analysis':{},'receipt':'',
+             'snapshot':{'images':{'count':1},'conversation_context':{'current':{'message_id':'m'},
+                 'nearby':[{'text':'old'},{'text':'visible anchor'}],'quotes':[{'text':'private quote'}]},'code':'private code'}}
+        with patch.object(self.service.store,'list',return_value=[row]):
+            code,rows=self.request('GET','/api/tasks')
+        self.assertEqual(code,200)
+        snapshot=rows[0]['snapshot']
+        self.assertEqual(snapshot['conversation_context']['nearby'],[{'text':'visible anchor'}])
+        self.assertNotIn('quotes',snapshot['conversation_context'])
+        self.assertNotIn('code',snapshot)
+        self.assertNotIn('draft',rows[0])
+
     def test_login_requires_local_token_and_origin(self):
         from unittest.mock import patch
         with patch.object(self.service.auth, 'start', return_value={'status':'pending'}) as start:

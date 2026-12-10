@@ -12,6 +12,39 @@ struct ReplyTask: Decodable {
     let status: String
     let source: String
     let draft: String?
+    let event_key: String?
+    let snapshot: ReplySnapshot?
+}
+
+struct ReplySnapshot: Decodable {
+    struct Images: Decodable {let count:Int?}
+    struct Message: Decodable {let message_id:String?;let text:String?}
+    struct Context: Decodable {let current:Message?;let nearby:[Message]?}
+    let images:Images?
+    let conversation_context:Context?
+}
+
+// Image-only AX content has no stable media ID. Require an explicit, server-resolved
+// navigation binding AND a visible full-text anchor from the verified conversation.
+// Display and adoption still independently reconcile current reply state.
+func imageNavigationCandidates(_ tasks:[ReplyTask], navigation:ReplyNavigation?, title:String,
+                               isGroup:Bool, visible:[String]) -> [ReplyTask] {
+    guard let link=navigation,link.title == title,
+          link.kind == (isGroup ? "group" : "private") else {return []}
+    let matches=tasks.filter { task in
+        guard task.id == link.id,task.version == link.version,task.target == link.target,
+              task.profile == link.profile,task.kind == link.kind,task.source == "live",
+              task.status == "review",isGroup || task.sender == title,
+              task.text.contains("[图片消息](mediaId="),
+              (task.snapshot?.images?.count ?? 0)>0,
+              let context=task.snapshot?.conversation_context,
+              let mid=context.current?.message_id,!mid.isEmpty,
+              task.event_key?.hasSuffix(":"+mid) == true,
+              let anchor=context.nearby?.last?.text,anchor.count>=8,
+              !anchor.contains("[图片消息]") else {return false}
+        return visible.contains(anchor)
+    }
+    return matches.count == 1 ? matches : []
 }
 
 struct ReplyCheckContext: Equatable {

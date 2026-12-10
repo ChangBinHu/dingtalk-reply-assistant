@@ -493,6 +493,9 @@ class FloatingAssistant: NSObject, NSApplicationDelegate {
         }
     }
     func matchingTasks(_ tasks: [ReplyTask], chat: ChatSnapshot) -> [ReplyTask] {
+        let images=imageNavigationCandidates(tasks,navigation:navigation,title:chat.title,
+            isGroup:chat.fingerprint.contains("归属于"),visible:chat.messages)
+        if !images.isEmpty {return images}
         if chat.fingerprint.contains("归属于") {
             if let link=navigation {
                 let bound=tasks.first {$0.id == link.id}

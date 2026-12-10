@@ -65,8 +65,20 @@ def make_server(service, port=8765):
                 elif path.startswith('/api/tasks/') and path.endswith('/conversation') and len(path.split('/')) == 5:
                     self.respond(200, service.conversation(path.split('/')[3]))
                 elif path == '/api/tasks':
-                    tasks = [{k: v for k, v in t.items() if k not in ('analysis', 'snapshot', 'draft', 'receipt')}
-                             for t in service.store.list()]
+                    tasks = []
+                    for t in service.store.list():
+                        item = {k: v for k, v in t.items() if k not in ('analysis', 'snapshot', 'draft', 'receipt')}
+                        # Native image matching needs only a verified current ID and
+                        # the closest context anchor, not the full analysis snapshot.
+                        snapshot = t.get('snapshot') or {}
+                        context = snapshot.get('conversation_context') or {}
+                        if '[图片消息](mediaId=' in t.get('text', '') and context.get('current'):
+                            item['snapshot'] = {
+                                'images': {'count': (snapshot.get('images') or {}).get('count', 0)},
+                                'conversation_context': {
+                                    'current': {'message_id': context['current'].get('message_id', '')},
+                                    'nearby': [{'text': m.get('text', '')} for m in (context.get('nearby') or [])[-1:]]}}
+                        tasks.append(item)
                     self.respond(200, tasks)
                 elif path.startswith('/api/tasks/') and len(path.split('/')) == 4:
                     self.respond(200, service.store.get(path.rsplit('/', 1)[1]))

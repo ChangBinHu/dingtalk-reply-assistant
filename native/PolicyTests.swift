@@ -43,6 +43,25 @@ import CoreGraphics
     assert(candidates([one, other], title:"同事", visible:["问题"]).isEmpty)
     assert(candidates([sample], title:"同事", visible:["问题"]).isEmpty)
     assert(candidates([group], title:"同事", visible:["问题"]).isEmpty)
+    let imageTask=try task(["text":"[图片消息](mediaId=x)","event_key":"corp:cid:m1",
+        "snapshot":["images":["count":1],"conversation_context":["current":["message_id":"m1","text":"[图片消息](mediaId=x)"],"nearby":[["message_id":"m0","text":"在 odin 平台配置的是吧"]]]]])
+    let imageLink=ReplyNavigation(id:"one",version:1,kind:"private",target:"u1",profile:"corp",title:"同事")
+    assert(imageNavigationCandidates([imageTask],navigation:imageLink,title:"同事",isGroup:false,visible:["在 odin 平台配置的是吧"]).count == 1)
+    assert(imageNavigationCandidates([imageTask],navigation:nil,title:"同事",isGroup:false,visible:["在 odin 平台配置的是吧"]).isEmpty)
+    assert(imageNavigationCandidates([imageTask],navigation:imageLink,title:"其他人",isGroup:false,visible:["在 odin 平台配置的是吧"]).isEmpty)
+    assert(imageNavigationCandidates([imageTask],navigation:imageLink,title:"同事",isGroup:true,visible:["在 odin 平台配置的是吧"]).isEmpty)
+    assert(imageNavigationCandidates([imageTask],navigation:imageLink,title:"同事",isGroup:false,visible:["不相关消息"]).isEmpty)
+    for changes:[String:Any] in [["version":2],["target":"u2"],["profile":"other"],["status":"sent"],["source":"sample"],["event_key":"corp:cid:wrong"],["snapshot":[:]]] {
+        var row:[String:Any] = ["text":imageTask.text,"event_key":"corp:cid:m1",
+            "snapshot":["images":["count":1],"conversation_context":["current":["message_id":"m1"],"nearby":[["text":"在 odin 平台配置的是吧"]]]]]
+        row.merge(changes){_,new in new}
+        let invalid=try task(row)
+        assert(imageNavigationCandidates([invalid],navigation:imageLink,title:"同事",isGroup:false,visible:["在 odin 平台配置的是吧"]).isEmpty)
+    }
+    let imageGroup=try task(["kind":"group","text":imageTask.text,"event_key":"corp:cid:m1",
+        "snapshot":["images":["count":1],"conversation_context":["current":["message_id":"m1"],"nearby":[["text":"这是群里图片的完整前文"]]]]])
+    let imageGroupLink=ReplyNavigation(id:"one",version:1,kind:"group",target:"u1",profile:"corp",title:"研发群")
+    assert(imageNavigationCandidates([imageGroup],navigation:imageGroupLink,title:"研发群",isGroup:true,visible:["这是群里图片的完整前文"]).count == 1)
     assert(mayAdopt(sameConversation:true,sameEditor:true,empty:true,confirmed:true,frontmost:true,versionMatches:true))
     for n in 0..<6 {
         var flags = Array(repeating:true,count:6); flags[n] = false
