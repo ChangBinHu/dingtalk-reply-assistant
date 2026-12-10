@@ -2,7 +2,10 @@ import AppKit
 
 // Row frames use the flipped reminder document coordinate system.
 func reminderCloseFrame(row:NSRect) -> NSRect {
-    NSRect(x:row.minX,y:row.minY-10,width:20,height:20)
+    // The painted capsule is inset by 1pt with a 42pt corner radius.
+    // Put the close circle center on its 45-degree arc, not the bounding corner.
+    let offset:CGFloat=1+42-42/sqrt(2.0)
+    return NSRect(x:row.minX+offset-10,y:row.minY+offset-10,width:20,height:20)
 }
 
 struct AssistantHitShape {
