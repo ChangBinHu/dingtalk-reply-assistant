@@ -112,11 +112,20 @@ def make_server(service, port=8765):
                 elif path == '/api/memory':
                     action = data.get('action')
                     if action == 'clear':
-                        service.memory.clear()
+                        service.style_history.clear()
                     elif action == 'remove':
                         service.memory.remove(data.get('id', ''))
                     elif action == 'confirm':
                         service.memory.confirm(data.get('id', ''))
+                    elif action in ('initialize_style','retry_style'):
+                        service.initialize_style(data.get('start',''),resume=action=='retry_style')
+                    elif action == 'save_style':
+                        profile=service.knowledge_profile(fresh=True)
+                        if data.get('profile')!=profile:raise ValueError('账号已变化，请刷新后再保存')
+                        service.memory.save_style(profile,data.get('text'),data.get('updated'))
+                    elif action == 'summarize':
+                        import threading
+                        threading.Thread(target=service.update_style, kwargs={'force':True}, daemon=True).start()
                     elif action == 'sync':
                         import threading
                         threading.Thread(target=service.sync_memory, daemon=True).start()

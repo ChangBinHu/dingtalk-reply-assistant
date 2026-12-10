@@ -124,7 +124,7 @@ function projectCard(project) {
 }
 function contactRow(contact) {const row=el('div','contact-row');for(const [key,title] of [['name','联系人名称'],['user_id','钉钉 userId']]){const [wrap,input]=field(title,contact[key]);input.dataset.key=key;row.append(wrap);}const remove=el('button','danger','移除');remove.onclick=()=>{row.remove();$('no-contacts').hidden=!!$('contacts').children.length;};row.append(remove);return row;}
 function renderSettings() {
-  const c=state.config;$('memory-enabled').checked=c.memory_enabled;$('style-preferences').value=c.style_preferences||'';$('private-mode').value=c.private_mode;$('contacts-card').hidden=c.private_mode!=='contacts';$('listen-at').checked=c.listen_at;$('notifications').checked=c.notifications;$('assistant-avatar').checked=c.assistant_avatar;$('profile').value=c.profile;$('model').value=c.model;
+  const c=state.config;$('memory-enabled').checked=c.memory_enabled;$('private-mode').value=c.private_mode;$('contacts-card').hidden=c.private_mode!=='contacts';$('listen-at').checked=c.listen_at;$('notifications').checked=c.notifications;$('assistant-avatar').checked=c.assistant_avatar;$('profile').value=c.profile;$('model').value=c.model;
   $('projects').replaceChildren(...c.projects.map(projectCard));$('contacts').replaceChildren(...c.contacts.map(contactRow));$('no-contacts').hidden=!!c.contacts.length;renderStatus();
 }
 async function refresh() {
@@ -147,7 +147,7 @@ $('add-contact').onclick=()=>{$('contacts').append(contactRow({}));$('no-contact
 $('save-settings').onclick=action(async()=>{
   const projects=[...$('projects').children].map(card=>{const p={id:card.dataset.id};for(const input of card.querySelectorAll('[data-key]'))p[input.dataset.key]=input.dataset.key==='keywords'?input.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean):input.value.trim();return p;});
   const contacts=[...$('contacts').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(input=>[input.dataset.key,input.value.trim()])));
-  state.config=await api('/api/config',{...state.config,projects,contacts,memory_enabled:$('memory-enabled').checked,style_preferences:$('style-preferences').value,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked,assistant_avatar:$('assistant-avatar').checked});toast('配置已保存，提醒设置立即生效');
+  state.config=await api('/api/config',{...state.config,projects,contacts,memory_enabled:$('memory-enabled').checked,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked,assistant_avatar:$('assistant-avatar').checked});toast('配置已保存，提醒设置立即生效');
 });
 $('reconnect').onclick=action(async()=>{await api('/api/reconnect',{});toast('正在重新连接钉钉');});
 async function openLinkedTask() {
@@ -214,13 +214,27 @@ $('setup-settings').onclick=()=>{
 };
 refresh().then(async()=>{await renderSetup();if(location.hash!=='#setup')await openLinkedTask();else setView('settings');}).catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);
 
+let styleDirty=false,styleVersion=0,styleProfile='';
+$('style-summary').oninput=()=>{styleDirty=true;};
 async function renderMemory() {
   const data=await api('/api/memory');
-  const learned=data.samples.filter(s=>s.status==='learned').length;
+  const style=data.style||{};
+  const history=data.style_history||{};
+  const historyBusy=history.status==='running';
+  $('style-history-init').disabled=historyBusy||data.style_updating||!data.style_enabled;
+  $('style-history-retry').disabled=!['failed','paused'].includes(history.status)||!data.style_enabled;
+  $('style-history-status').textContent=history.status?({running:'正在读取历史',complete:'历史筛选完成',failed:'初始化未完成',paused:'初始化已暂停'}[history.status]||history.status)+'：已扫描 '+(history.scanned||0)+' 条，选取 '+(history.accepted||0)+' 条。'+(history.limit_reached?'已达到本轮读取或样本上限。':'')+(history.error||''):'';
+
+  if(styleProfile!==data.style_profile){styleDirty=false;styleProfile=data.style_profile||'';}
+  if(!styleDirty){$('style-summary').value=style.summary||'';styleVersion=style.updated||0;}
+  $('style-status').textContent=(!data.style_enabled?'学习已暂停。 ':data.style_updating?'正在更新… ':style.error||'')+' 每24小时检查，有新增样本才更新。'+(style.updated?' 最近更新：'+new Date(style.updated*1000).toLocaleString():'');
+  $('style-update').disabled=!!data.style_updating||!data.style_enabled;
+
+  const learned=data.samples.filter(s=>['learned','historical'].includes(s.status)).length;
   $('memory-status').textContent=data.status+' 已学习 '+learned+' 条，待确认 '+(data.samples.length-learned)+' 条（最多展示最近 200 条）。';
   $('memory-samples').replaceChildren(...data.samples.map(sample=>{
     const card=el('div','original');
-    card.append(el('h3','',(sample.kind==='group'?'群聊':'私聊')+' · '+sample.sender+' · '+(sample.status==='learned'?'已学习':'待确认回复关系')),
+    card.append(el('h3','',(sample.kind==='group'?'群聊':'私聊')+' · '+sample.sender+' · '+(sample.status==='historical'?'历史风格样本':sample.status==='learned'?'已学习':'待确认回复关系')),
       el('p','','原消息：'+sample.question),el('p','','我的回复：'+sample.reply));
     const row=el('div','actions');
     if(sample.status==='pending') {
@@ -231,6 +245,10 @@ async function renderMemory() {
   }));
   if(!data.samples.length)$('memory-samples').append(el('p','muted','尚无样本。开启后会从新发送的相关回复开始学习，未发送草稿不会纳入。'));
 }
+$('style-history-init').onclick=action(async()=>{await api('/api/memory',{action:'initialize_style',start:$('style-history-start').value});await renderMemory();});
+$('style-history-retry').onclick=action(async()=>{await api('/api/memory',{action:'retry_style'});await renderMemory();});
+$('style-save').onclick=action(async()=>{const text=$('style-summary').value;const saved=await api('/api/memory',{action:'save_style',text,updated:styleVersion,profile:styleProfile});styleDirty=$('style-summary').value!==text;styleVersion=saved.style.updated;await renderMemory();toast('回复风格已保存');});
+$('style-update').onclick=action(async()=>{await api('/api/memory',{action:'summarize'});toast('已请求更新风格，完成后自动展示');await renderMemory();});
 $('memory-refresh').onclick=action(renderMemory);
 $('memory-sync').onclick=action(async()=>{await api('/api/memory',{action:'sync'});toast('已开始检查，稍后刷新样本');});
 $('memory-clear').onclick=action(async()=>{if(!confirm('清空所有回复样本？将从现在重新积累，不恢复旧样本。'))return;await api('/api/memory',{action:'clear'});await renderMemory();});
@@ -269,3 +287,5 @@ $('knowledge-next').onclick=action(async()=>{knowledgeOffset+=50;await renderKno
 for(const [id,command] of [['knowledge-init','initialize'],['knowledge-pause','pause'],['knowledge-resume','resume']])$(id).onclick=action(async()=>{await api('/api/chat-knowledge',{action:command,start:$('knowledge-start').value});await renderKnowledge();});
 $('knowledge-export').onclick=()=>{const blob=new Blob([JSON.stringify(knowledgeRows,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='chat-knowledge.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 setInterval(()=>{if(view==='knowledge')renderKnowledge().catch(()=>{});},3000);
+
+setInterval(()=>{if(view==='settings')renderMemory().catch(()=>{});},10000);

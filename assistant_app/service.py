@@ -10,7 +10,9 @@ from urllib.parse import urlsplit, parse_qs
 from .memory import Memory, classify_reply
 from .dingtalk import own_open_id, recent_reply_messages
 
-from .analysis import Analyzer
+from .analysis import Analyzer, Codex
+from .style_summary import StyleSummary
+from .style_history import StyleHistory
 from .auth import DwsAuth
 from .codex_auth import CodexAuth
 from .runtime import configure_codex
@@ -35,6 +37,8 @@ class Service:
         self.config = Config(state_dir/'config.json')
         self.store = Store(state_dir/'tasks.db')
         self.memory = Memory(state_dir/'memory.db')
+        self.style_summary = StyleSummary(self.memory)
+        self.style_history = StyleHistory(self.memory)
         self.memory_status = '等待启用'
         self.memory_lock = threading.Lock()
         self.memory_worker = None
@@ -142,6 +146,7 @@ class Service:
     def learn_replies(self):
         while not self.stop_event.is_set():
             self.sync_memory()
+            self.update_style()
             if self.stop_event.wait(60):
                 break
 
@@ -208,8 +213,38 @@ class Service:
         finally:
             self.memory_lock.release()
 
+    def initialize_style(self, start='', resume=False):
+        cfg=self.config.get()
+        if not cfg.get('memory_enabled'):raise ValueError('请先开启回复风格学习并保存配置')
+        profile=self.knowledge_profile(fresh=True)
+        uid=profile.split(':',1)[1]
+        own=own_open_id(profile,uid)
+        drafts={t['draft'].strip() for t in self.store.list() if t.get('draft')}
+        self.style_history.start(profile,uid,own,start,
+            allowed=lambda: not self.stop_event.is_set() and self.config.get().get('memory_enabled')
+                and self.config.get()['profile']==cfg['profile'] and self.knowledge_profile()==profile,
+            finished=lambda:self.update_style(force=True),drafts=drafts,resume=resume)
+
+    def update_style(self, force=False):
+        if not force and self.style_history.thread and self.style_history.thread.is_alive():return
+        cfg=self.config.get()
+        if self.stop_event.is_set() or not cfg.get('memory_enabled'):return
+        try:
+            profile=self.knowledge_profile()
+            self.style_summary.update(profile,Codex(cfg.get('model','')),force=force,
+                allowed=lambda: not self.stop_event.is_set() and self.config.get().get('memory_enabled')
+                    and self.config.get()['profile']==cfg['profile'])
+        except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):
+            return
+
     def memory_view(self):
-        return dict(status=self.memory_status, samples=self.memory.list())
+        try:profile=self.knowledge_profile()
+        except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):profile=''
+        samples=[s for s in self.memory.list() if s['profile']==profile]
+        style=self.memory.style_view(profile)
+        return dict(status=self.memory_status, samples=samples, style=style, style_profile=profile,
+                    style_updating=self.style_summary.lock.locked(), style_enabled=self.config.get().get('memory_enabled'),
+                    style_history={k:v for k,v in self.style_history.view(profile).items() if k not in ('cursor','seen')})
 
     def reconcile_reply(self, task_id, version, display=False):
         """On-demand at display/context change/adoption, never a history polling loop."""
@@ -409,6 +444,8 @@ class Service:
         self.conversation_cache.close()
         self.auth.close()
         self.codex_auth.close()
+        self.style_summary.close()
+        self.style_history.close()
         self.stop_event.set()
         self.wake.set()
         if hasattr(self.analyzer, 'cancel'):

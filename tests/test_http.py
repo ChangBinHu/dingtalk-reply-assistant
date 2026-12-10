@@ -67,6 +67,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(code, 403)
 
     def test_memory_management_requires_token_and_never_sends(self):
+        self.service.knowledge_profile=lambda: 'corp:user'
         task=self.service.store.ingest(dict(key='question',kind='private',target='user',sender='同事',text='问题',source='live',profile='corp:user'))
         self.service.memory.add(task,dict(messageId='reply',conversationId='cid',text='我看下'),'pending')
         code,data=self.request('GET','/api/memory')
@@ -208,6 +209,30 @@ class HttpTests(unittest.TestCase):
             code,data=self.request('GET','/api/chat-knowledge')
             self.assertEqual(code,400)
             self.assertNotIn('private output',data['error'])
+
+    def test_style_update_requires_token_and_never_sends(self):
+        from unittest.mock import patch
+        self.service.knowledge_profile=lambda:'corp:user'
+        with patch.object(self.service,'update_style') as update:
+            code,_=self.request('POST','/api/memory',{'action':'summarize'})
+            self.assertEqual(code,403)
+            update.assert_not_called()
+            code,data=self.request('POST','/api/memory',{'action':'summarize'},self.headers())
+            self.assertEqual(code,200)
+            update.assert_called_once_with(force=True)
+            self.assertIn('style',data)
+            self.assertEqual(self.sent,[])
+
+    def test_edit_style_checks_account_length_and_version(self):
+        self.service.knowledge_profile=lambda **kwargs:'corp:user'
+        body=dict(action='save_style',profile='corp:user',updated=0,text='先说结论。')
+        self.assertEqual(self.request('POST','/api/memory',body)[0],403)
+        self.assertEqual(self.request('POST','/api/memory',dict(body,profile='other'),self.headers())[0],400)
+        code,data=self.request('POST','/api/memory',body,self.headers())
+        self.assertEqual(code,200)
+        self.assertEqual(data['style']['summary'],'先说结论。')
+        self.assertEqual(self.request('POST','/api/memory',body,self.headers())[0],400)
+        self.assertEqual(self.sent,[])
 
 
 if __name__ == '__main__':
