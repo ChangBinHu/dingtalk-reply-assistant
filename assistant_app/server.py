@@ -149,6 +149,11 @@ def make_server(service, port=8765):
                     action=data.get('action')
                     if action in ('initialize','resume'):
                         service.knowledge_import.start(profile,data.get('start','1970-01-01'),resume=action=='resume')
+                    elif action in ('rebuild','rebuild_pause','rebuild_resume'):
+                        if action!='rebuild_pause' and not service.config.get()['knowledge_share']:
+                            raise ValueError('请先开启允许 Codex 引用与总结')
+                        if action=='rebuild':service.chat_knowledge.rebuild.start(profile)
+                        else:service.chat_knowledge.rebuild.control(profile,resume=action=='rebuild_resume')
                     elif action=='summarize':
                         import threading
                         threading.Thread(target=service.update_topics,kwargs={'force':True},daemon=True).start()

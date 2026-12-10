@@ -334,6 +334,9 @@ class Service:
                 current=self.config.get()
                 return (not self.stop_event.is_set() and current.get('knowledge_share') and current['profile']==cfg['profile']
                         and self.knowledge_profile()==profile)
+            rebuild=self.chat_knowledge.rebuild
+            if rebuild.job(profile)['status'] in ('running','paused','failed'):
+                return rebuild.step(profile,Codex(cfg.get('model','')),allowed=allowed)
             return self.chat_knowledge.topics.update(profile,Codex(cfg.get('model','')),force=force,allowed=allowed)
         except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):
             return False
@@ -352,7 +355,7 @@ class Service:
         job=self.chat_knowledge.job(profile)
         if job.get('status')=='running' and not (self.knowledge_import.thread and self.knowledge_import.thread.is_alive()):
             job['status']='paused';self.chat_knowledge.save_job(profile,job)
-        return dict(topics=self.chat_knowledge.topics.list(profile,query,offset=offset),topic_status=self.chat_knowledge.topics.status(profile),stats=self.chat_knowledge.stats(profile),job=job,entries=self.chat_knowledge.search(profile,query,offset=offset),
+        return dict(rebuild=self.chat_knowledge.rebuild.status(profile),topics=self.chat_knowledge.topics.list(profile,query,offset=offset),topic_status=self.chat_knowledge.topics.status(profile),stats=self.chat_knowledge.stats(profile),job=job,entries=self.chat_knowledge.search(profile,query,offset=offset),
                     incremental=self.knowledge_status,enabled=self.config.get()['knowledge_enabled'],share=self.config.get()['knowledge_share'])
 
     def sample(self, text):
@@ -476,6 +479,7 @@ class Service:
         self.codex_auth.close()
         self.style_summary.close()
         self.chat_knowledge.topics.close()
+        self.chat_knowledge.rebuild.close()
         self.style_history.close()
         self.stop_event.set()
         self.wake.set()

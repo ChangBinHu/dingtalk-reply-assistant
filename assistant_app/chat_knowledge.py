@@ -42,7 +42,7 @@ def terms(text):
 
 
 class ChatKnowledge:
-    def __init__(self, path):
+    def __init__(self, path, rebuild_support=True):
         self.path = str(path)
         self._recent = OrderedDict()
         self._lock = threading.RLock()
@@ -58,6 +58,8 @@ class ChatKnowledge:
         os.chmod(self.path, 0o600)
         from .topic_knowledge import TopicKnowledge
         self.topics = TopicKnowledge(self)
+        from .knowledge_rebuild import KnowledgeRebuild
+        self.rebuild = KnowledgeRebuild(self) if rebuild_support else None
 
     @contextmanager
     def db(self):
@@ -96,6 +98,8 @@ class ChatKnowledge:
             if len(recent) > 30:
                 keep = {m['key'] for m in ordered[-30:]}
                 self._recent[scope] = {k:v for k,v in recent.items() if k in keep}
+            if self.rebuild:
+                self.rebuild.record(message.get('profile'), message.get('target'), message.get('key'))
             return result
 
     @staticmethod
@@ -150,6 +154,11 @@ class ChatKnowledge:
         return combined(self, profile, query)
 
     def remove(self, profile, ident):
+        with self._lock:
+            self._remove(profile, ident)
+            if self.rebuild:self.rebuild.suppress_deleted(profile)
+
+    def _remove(self, profile, ident):
         if ident.startswith('topic:'):
             self.topics.remove(profile, ident)
             return

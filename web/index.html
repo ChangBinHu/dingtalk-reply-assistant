@@ -51,6 +51,12 @@
         <p id="knowledge-progress" role="status" aria-live="polite"></p>
       </section>
       <section class="settings-card">
+        <h2>按最新策略重建</h2>
+        <p>重新处理本地保留的业务消息与来源，完成前继续使用旧知识。保留手动删除记录，新消息会补入重建结果。旧策略未保存的消息无法从本地恢复；如需补查，请使用上方历史初始化，受钉钉历史可见范围限制。</p>
+        <p id="knowledge-rebuild-status" role="status" aria-live="polite"></p>
+        <div class="actions"><button id="knowledge-rebuild" class="primary">按最新策略重建</button><button id="knowledge-rebuild-pause" class="secondary">暂停重建</button><button id="knowledge-rebuild-resume" class="secondary">继续 / 重试重建</button></div>
+      </section>
+      <section class="settings-card">
         <div class="panel-head"><h2>知识条目与来源</h2><button id="knowledge-export" class="secondary">导出当前搜索页</button></div>
         <label>搜索知识<input id="knowledge-search" placeholder="例如：退款、接口、配置"></label>
         <button id="knowledge-find" class="secondary">搜索</button>

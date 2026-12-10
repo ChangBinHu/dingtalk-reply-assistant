@@ -280,6 +280,11 @@ async function renderKnowledge(){
   const ts=data.topic_status||{};
   $('knowledge-topic-status').textContent='已整理 '+(ts.count||0)+' 个问题 · '+(ts.pending||0)+' 条业务上下文待总结 · '+(!data.share?'未开启 Codex 引用，仅本地保存':ts.active?'正在聚类总结':ts.error||'自动分批整理')+'。';
   $('knowledge-summarize').disabled=!data.share||ts.active;
+  const rb=data.rebuild||{}, rebuilding=['running','paused','failed'].includes(rb.status);
+  $('knowledge-rebuild-status').textContent='当前策略 '+(rb.current_version||'')+' · 已应用 '+(rb.applied_version||'')+' · '+(rb.needs_rebuild?'可按最新策略重建':'已使用最新策略')+'。'+({idle:'尚未重建',running:'重建中，旧库仍可使用',paused:'已暂停',failed:'重建中断',complete:'重建完成，已切换'}[rb.status]||'')+'；已处理 '+(rb.processed||0)+' / '+(rb.total||0)+' 条本地来源，待总结 '+(rb.pending||0)+' 条。'+(rb.error||'');
+  $('knowledge-rebuild').disabled=!data.share||(rebuilding&&rb.version===rb.current_version);
+  $('knowledge-rebuild-pause').disabled=rb.status!=='running';
+  $('knowledge-rebuild-resume').disabled=!data.share||!['paused','failed'].includes(rb.status);
   const byTopic=$('knowledge-mode').value==='topics';
   knowledgeRows=byTopic?(data.topics||[]):data.entries;
   if(byTopic){
@@ -317,3 +322,5 @@ $('knowledge-export').onclick=()=>{const blob=new Blob([JSON.stringify(knowledge
 setInterval(()=>{if(view==='knowledge')renderKnowledge().catch(()=>{});},3000);
 
 setInterval(()=>{if(view==='settings')renderMemory().catch(()=>{});},10000);
+
+for(const [id,command] of [['knowledge-rebuild','rebuild'],['knowledge-rebuild-pause','rebuild_pause'],['knowledge-rebuild-resume','rebuild_resume']])$(id).onclick=action(async()=>{await api('/api/chat-knowledge',{action:command});await renderKnowledge();});
