@@ -18,7 +18,7 @@
       <ol>
         <li>安装包已内置 DWS 和 Codex CLI，无需安装 Homebrew 或 Node.js。Git 可选，仅用于读取代码版本信息。<p id="setup-dependencies" class="muted"></p></li>
         <li>点击下方按钮，在钉钉官方页面登录授权。<p class="setup-auth-actions"><button id="dws-login" class="primary">登录钉钉</button> <button id="dws-check" class="secondary">检查已有登录</button> <button id="dws-cancel" class="secondary" hidden>取消登录</button></p><p id="dws-auth-status" role="status" aria-live="polite"></p><p id="dws-listener-status" class="muted"></p></li>
-        <li>登录可使用 Codex 的账号，完成后即可生成回复。账号无需与钉钉邮箱一致。<p class="setup-auth-actions"><button id="codex-login" class="primary">登录 Codex</button> <button id="codex-check" class="secondary">检查已有登录</button> <button id="codex-cancel" class="secondary" hidden>取消登录</button></p><p id="codex-auth-status" role="status" aria-live="polite"></p></li>
+        <li>自动检查并复用本机已有的 Codex 登录，无需重复授权；没有可用登录时再登录。账号无需与钉钉邮箱一致。<p class="setup-auth-actions"><button id="codex-login" class="primary" hidden>登录 Codex</button> <button id="codex-check" class="secondary">检查已有登录</button> <button id="codex-cancel" class="secondary" hidden>取消登录</button></p><p id="codex-auth-status" role="status" aria-live="polite"></p></li>
         <li>在“资料与监听”添加代码仓库或本地知识文件夹，选择消息范围并保存。问题和选中的代码、文档片段会交给你的 Codex 模型服务。</li>
         <li>通过菜单栏“钉小助 → 授权辅助功能”开启权限，才能在钉钉输入框查看与采纳灰色建议。</li>
       </ol>

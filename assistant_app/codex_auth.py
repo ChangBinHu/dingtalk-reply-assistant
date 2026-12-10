@@ -19,6 +19,7 @@ class CodexAuth:
         self.directory=Path(state_dir or Path.home()/"Library/Application Support/DingCodeAssistant")/"codex-auth"
         self.lock=threading.Lock()
         self.value=dict(status='unchecked', message='尚未检查 Codex 登录。可使用已有登录，或打开官方页面登录。')
+        self.action=None
         self.thread=None
         self.process=None
         self.closed=False
@@ -26,7 +27,7 @@ class CodexAuth:
 
     def status(self):
         with self.lock:
-            return dict(self.value, busy=bool(self.thread and self.thread.is_alive()))
+            return dict(self.value, action=self.action, busy=bool(self.thread and self.thread.is_alive()))
 
     def start(self, action):
         if action not in ('login','check'):
@@ -35,6 +36,7 @@ class CodexAuth:
             if self.closed or (self.thread and self.thread.is_alive()):
                 raise ValueError('当前登录尚未结束，请稍后重试')
             self.cancel_requested=False
+            self.action=action
             self.value=dict(status='pending', message='请在打开的官方页面完成 Codex 登录（最长十分钟）；完成后自动检查。' if action=='login' else '正在检查 Codex 登录…')
             self.thread=threading.Thread(target=self._run,args=(action,),daemon=True,name='codex-auth')
             self.thread.start()
@@ -107,13 +109,13 @@ class CodexAuth:
                         self._error(output);return
                     code,_=self._command(['login','status'],20,env)
                     if code==0 and self._activate(Path(temp)):
-                        self._finish('authenticated','Codex 已登录，可以生成回复。模型使用额度取决于当前账号。')
+                        self._finish('authenticated','已复用现有 Codex 登录，无需重复授权。模型使用额度取决于当前账号。')
                     elif code:
                         self._finish('unauthenticated','登录后校验未通过，原有凭据保留，请重试。')
             else:
                 code,_=self._command(['login','status'],20)
                 if code==0:
-                    self._finish('authenticated','Codex 已登录，可以生成回复。模型使用额度取决于当前账号。')
+                    self._finish('authenticated','已复用现有 Codex 登录，无需重复授权。模型使用额度取决于当前账号。')
                 else:
                     self._finish('unauthenticated','尚未登录 Codex，或登录状态不可用，请点击登录 / 重试。')
         except FileNotFoundError:

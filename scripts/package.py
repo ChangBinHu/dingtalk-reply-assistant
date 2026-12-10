@@ -83,7 +83,12 @@ def smoke_backend(binary, root):
             codex=next(x for x in setup['dependencies'] if x['name']=='codex')
             assert codex['installed'] and codex['bundled']
             assert next(x for x in setup['dependencies'] if x['name']=='git')['optional']
-            assert setup['codex_auth']['status']=='unchecked'
+            for _ in range(100):
+                if not setup['codex_auth']['busy']:break
+                time.sleep(.1)
+                with urllib.request.urlopen(base+'/api/setup') as response:setup=json.load(response)
+            assert setup['codex_auth']['action']=='check'
+            assert setup['codex_auth']['status']=='unauthenticated'
             codex_binary=binary.parent.parent/'tools/codex'
             run(codex_binary,'--version',env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             checked=subprocess.run([str(codex_binary),'login','status'],env=env,capture_output=True,timeout=20)

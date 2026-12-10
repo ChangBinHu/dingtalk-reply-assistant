@@ -187,8 +187,13 @@ function renderCodexAuth(auth) {
   $('codex-auth-status').textContent=auth.message;
   const busy=auth.busy||auth.status==='pending';
   $('codex-login').disabled=busy;$('codex-check').disabled=busy;
-  $('codex-cancel').hidden=auth.status!=='pending';
-  $('codex-login').textContent=busy?'等待登录…':auth.status==='authenticated'?'重新登录 Codex':auth.status==='unchecked'?'登录 Codex':'登录 / 重试';
+  const checking=busy&&auth.action==='check';
+  const authenticated=auth.status==='authenticated';
+  $('codex-cancel').hidden=auth.status!=='pending'||checking;
+  $('codex-login').hidden=checking||auth.status==='unchecked';
+  $('codex-login').textContent=busy?'等待登录…':authenticated?'切换账号':'登录 / 重试';
+  $('codex-login').className=authenticated?'secondary':'primary';
+  $('codex-check').textContent=checking?'正在检查本机登录…':'重新检查登录';
   clearTimeout(renderCodexAuth.timer);
   if(busy)renderCodexAuth.timer=setTimeout(()=>renderSetup().catch(e=>toast(e.message)),1500);
 }

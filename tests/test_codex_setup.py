@@ -107,3 +107,13 @@ class CodexSetupTests(unittest.TestCase):
             auth.close()
         from assistant_app import runtime
         runtime._codex_state=None
+
+    def test_service_start_checks_codex_without_starting_authorization(self):
+        from assistant_app.service import Service
+        service=Service(Path(self.auth_root))
+        with patch.object(service.codex_auth,'start') as codex, patch.object(service.auth,'start') as dws:
+            try:
+                service.start(listen=False)
+                codex.assert_called_once_with('check')
+                dws.assert_not_called()
+            finally:service.stop()

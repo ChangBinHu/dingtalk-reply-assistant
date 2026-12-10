@@ -68,6 +68,7 @@ class Service:
     def start(self, listen=True):
         self.listen_enabled = listen
         self.started = True
+        self.codex_auth.start('check')
         self.store.recover()
         self.dismiss_system_events()
         for task in self.store.list():
