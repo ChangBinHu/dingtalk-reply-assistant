@@ -163,3 +163,13 @@ flowchart TB
 未命中规则的待办默认处理（2026-12-11）：semantic_decide仅在无候选或全部明确不匹配时标记no_rule_match；判断不确定、冲突、异常及试运行均不进入默认自动分支。意图识别已产生完整action_plan后，plan_default_action从context/local/inspect/patch中选择最多3项能力，验证项目ID及步骤。默认处理绑定规则revision与任务账号/会话/正文/目标摘要，启动时重新验证并检查当前钉钉账号。消息来源没有变成外部操作授权；实际runner依旧无工具，只读资料、生成待审阅结果/补丁，不发送、不应用、不上线。公告发布等仅允许准备草稿，实际发布由用户完成。
 
 条件不确定与冲突的准备模式：prepare_required覆盖场景不确定、规则冲突、能力校验失败；默认待办缺少目标/信息时也进入preparation_only。该模式固定context操作，不采纳争议规则指令，不生成补丁，保留original_goal/original_missing及preparation_reason。runner必须输出handling_plan和reply，强制blocked且丢弃edits；缺方案或草稿视为失败而非虚报完成。待确认结果保留可编辑草稿，发送状态白名单不扩大。启动前继续核对账号、规则版本及任务身份。
+
+### 本机 Codex 能力复用
+
+`local_codex.py` 每次读取本机 config.toml；GET /api/capabilities 只返回 MCP 名称、启停状态、传输类型及用户 Skills 路径，不返回命令参数、环境变量、地址或凭据。不维护 capabilities.json，也没有连接配置写接口。
+
+ActionRunner 优先调用完整本机 CLI，普通 Analyzer 保持隔离。无本机 CLI 时待办继续使用内置模型分析已有资料。执行时仅在 TemporaryDirectory 内生成 0600 的配置快照：继承模型/provider、MCP 连接及用户 Skills，链接本机登录文件，结束即删除；原文件不变。MCP default_tools_approval_mode 和逐工具 approval_mode 收敛为 writes，原 prompt 保持 prompt；approval_policy=never 阻止写入、未标注工具和需确认工具执行。保留原 enabled_tools/disabled_tools/omit_tools_from 等限制。
+
+禁用 shell、hooks、apps/plugins、委派、依赖自动安装和桌面浏览器等。CLI 工具发现所需 code_mode_host 保留，使用完整本机 CLI 配套运行文件。MCP 只读标注依赖服务可信度，不能防范服务谎报；本地进程及远程服务自身不受文件只读沙箱全面约束。用户 Skills 的可发现性不代表其所有依赖可执行；桌面专属工具不继承。
+
+真实测试使用隔离 MCP fixture：读取工具返回唯一标记；故意配置免确认的写工具仍被阻止，服务端调用日志仅有 read_record。没有触碰业务审批、消息或部署。

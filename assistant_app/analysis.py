@@ -182,8 +182,9 @@ ANSWER_SCHEMA = object_schema({
 
 
 class Codex:
-    def __init__(self, model='', images=()):
+    def __init__(self, model='', images=(), local_capabilities=False):
         self.model = model
+        self.local_capabilities = local_capabilities
         self.images = tuple(images)
         self.process = None
         self.cancelled = threading.Event()
@@ -206,25 +207,32 @@ class Codex:
             root = Path(temp)
             schema_path, output = root/'schema.json', root/'answer.json'
             schema_path.write_text(json.dumps(schema))
-            args = [codex_command(), 'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral',
+            environment=codex_environment();binary=codex_command()
+            if self.local_capabilities:
+                from .local_codex import prepare,command
+                environment=prepare(root);binary=command()
+            args = [binary, 'exec', '--ignore-rules', '--ephemeral',
                     '--skip-git-repo-check', '--sandbox', 'read-only', '-C', temp,
                     '--output-schema', str(schema_path), '--output-last-message', str(output),
                     '--color', 'never', '-c', 'approval_policy="never"', '-c', 'web_search="disabled"']
-            # Isolated cwd/config prevents local project instructions and configured MCP servers.
+            if not self.local_capabilities:args.append('--ignore-user-config')
+            else:args.extend(['--strict-config','--disable','skill_mcp_dependency_install','--disable','tool_call_mcp_elicitation'])
+            # External tools are restricted through a per-run local Codex snapshot.
             # No shell, browser, connector, plugin, or delegated agent tools are made available.
             for feature in ('shell_tool', 'unified_exec', 'apps', 'plugins', 'remote_plugin', 'hooks',
                             'multi_agent', 'multi_agent_v2', 'browser_use', 'browser_use_external',
                             'computer_use', 'in_app_browser', 'image_generation', 'memories',
                             'code_mode', 'code_mode_host', 'skill_search', 'view_image'):
+                if self.local_capabilities and feature in ('skill_search','view_image','code_mode_host'):continue
                 args.extend(['--disable', feature])
-            args.extend(['--enable', 'skip_host_skill_discovery'])
+            args.extend(['--disable' if self.local_capabilities else '--enable', 'skip_host_skill_discovery'])
             if self.model:
                 args.extend(['--model', self.model])
             for image in self.images:
                 args.extend(['--image',str(image)])
             args.append('-')
             proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, text=True, start_new_session=True, env=codex_environment())
+                                    stderr=subprocess.PIPE, text=True, start_new_session=True, env=environment)
             self.process = proc
             if self.cancelled.is_set():
                 self.cancel()

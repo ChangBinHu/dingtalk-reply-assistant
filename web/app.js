@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const labels = {action_ready:'待开始处理',action_running:'处理中',action_done:'处理完成 · 待审阅',action_blocked:'需要补充',action_failed:'处理未完成',queued:'排队中',analyzing:'分析中',needs_project:'待选资料',review:'待审核',sent:'已发送',sending:'发送中',send_unknown:'待核实发送',failed:'分析失败',dismissed:'已忽略',resolved:'已处理'};
+let capabilityData=null;
 let state, tasks = [], current = null, selected = null, filter = 'pending', view = 'inbox', dirty = false, prepared = null, polling = false;
 function el(tag, className, text) { const node = document.createElement(tag); if(className) node.className = className; if(text !== undefined) node.textContent = text; return node; }
 function toast(text) { $('toast').textContent = text; $('toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => $('toast').hidden = true, 5000); }
@@ -13,13 +14,15 @@ function action(fn) { return async event => { const button = event.currentTarget
 function badge(status) { return el('span','badge '+status,labels[status] || status); }
 function time(value) { return new Date(value*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}); }
 function setView(next, updateRoute=true) {
-  if(!['inbox','settings','knowledge'].includes(next))next='inbox';
+  if(!['inbox','settings','knowledge','capabilities'].includes(next))next='inbox';
   if(updateRoute && location.hash!=='#'+next)history.pushState(null,'','#'+next);
+  $('capabilities-view').hidden=next!=='capabilities';$('nav-capabilities').classList.toggle('active',next==='capabilities');
   view = next; $('knowledge-view').hidden=next!=='knowledge';$('nav-knowledge').classList.toggle('active',next==='knowledge'); $('inbox-view').hidden = next !== 'inbox'; $('settings-view').hidden = next !== 'settings';
   $('nav-inbox').classList.toggle('active',next==='inbox'); $('nav-settings').classList.toggle('active',next==='settings');
   $('page-title').textContent = next==='inbox' ? '回复审核' : '资料与监听';
   $('page-subtitle').textContent = next==='inbox' ? '让资料提供依据，让你掌握最后一句话。' : '把消息与本地代码、知识文档连接起来。';
   if(next==='knowledge') { $('page-title').textContent='聊天知识库';$('page-subtitle').textContent='本机保存，按需检索，来源可追溯。';$('setup-guide').hidden=true;renderKnowledge().catch(e=>toast(e.message)); }
+  if(next==='capabilities') { $('page-title').textContent='能力管理';$('page-subtitle').textContent='读取本机 Codex 配置，无需重复维护工具连接。';$('setup-guide').hidden=true;loadCapabilities().catch(e=>toast(e.message)); }
   if(next==='settings') {renderSetup().catch(e=>toast(e.message));renderSettings();renderMemory().catch(e=>toast(e.message));}
 }
 function renderStatus() {
@@ -271,7 +274,7 @@ async function renderSetup() {
   const setup=await api('/api/setup');
   renderAuth(setup.auth);
   renderCodexAuth(setup.codex_auth);
-  $('setup-guide').hidden=view==='knowledge' || view!=='settings' && setup.dependencies_ready && state.config.projects.length>0 && location.hash!=='#setup';
+  $('setup-guide').hidden=['knowledge','capabilities'].includes(view) || view!=='settings' && setup.dependencies_ready && state.config.projects.length>0 && location.hash!=='#setup';
   $('setup-dependencies').textContent=setup.dependencies.map(x=>x.name+'：'+(x.installed?(x.bundled?'已内置':'已找到命令'):(x.optional?'可选，未安装也可使用':'未安装或安装包不完整'))).join(' · ');
 }
 function renderAuth(auth) {
@@ -453,3 +456,18 @@ setInterval(()=>{if(view==='knowledge')renderKnowledge().catch(()=>{});},3000);
 setInterval(()=>{if(view==='settings')renderMemory().catch(()=>{});},10000);
 
 for(const [id,command] of [['knowledge-rebuild','rebuild'],['knowledge-rebuild-pause','rebuild_pause'],['knowledge-rebuild-resume','rebuild_resume']])$(id).onclick=action(async()=>{await api('/api/chat-knowledge',{action:command});await renderKnowledge();});
+
+async function loadCapabilities(){
+  const data=await api('/api/capabilities');capabilityData=data;
+  $('local-codex-source').textContent='配置来源：'+data.config_path+(data.config_exists?'':'（尚未找到配置文件）')+' · 无需在钉小助中另行保存';
+  const list=$('capability-list');list.replaceChildren();
+  list.append(el('p',data.cli_available?'muted':'notice',data.cli_available?'本机 CLI：'+data.cli_path:'未找到完整 Codex CLI，请先安装并登录；暂不能复用本机工具。'));
+  const head=el('h3','',`MCP 服务（${data.servers.length}）`);list.append(head);
+  if(!data.servers.length)list.append(el('p','muted','暂无本机 MCP 配置。请先在 Codex 中安装或配置工具，然后刷新。'));
+  for(const server of data.servers){const row=el('article','capability-card');row.append(el('strong','',server.name),el('p','muted',(server.enabled?'本机已启用 · 待实际调用核验':'本机已停用')+' · '+server.transport));list.append(row);}
+  const details=el('details'),summary=el('summary','',`用户 Skills（${data.skills.length}）`);details.append(summary);
+  for(const skill of data.skills){const row=el('div','capability-tool');row.append(el('strong','',skill.name),el('p','muted',skill.path));details.append(row);}list.append(details);
+  list.append(el('p','muted','这些列表是配置发现结果，不代表所有工具已成功连接。权限不足、登录失效或功能不兼容时，待办会说明未完成的部分。'));
+}
+$('nav-capabilities').onclick=()=>setView('capabilities');
+$('capability-refresh').onclick=action(async()=>{await loadCapabilities();toast('已重新读取本机 Codex 配置');});

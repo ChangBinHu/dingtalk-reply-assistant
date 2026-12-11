@@ -20,3 +20,5 @@
 .required-mark{color:#c53636;font-weight:700;margin-left:3px}
 
 .rule-delete{color:#b42318;background:#fff1f0;border:1px solid #f0aaa3;border-radius:8px;padding:10px 16px;min-height:40px;font-weight:600;white-space:nowrap}.rule-delete:hover{background:#ffe2df;border-color:#d76a60}
+
+.capability-card{border:1px solid #dce5eb;border-radius:14px;padding:22px;margin:20px 0;background:#fbfcfd}.capability-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.capability-grid .field{display:flex;flex-direction:column;gap:8px}.capability-grid .field[hidden]{display:none}.capability-grid input[type=checkbox]{align-self:flex-start;width:18px;height:18px}.capability-grid textarea{min-height:80px}.capability-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.capability-tool{padding:10px 0;border-bottom:1px solid #e4e9ef;overflow-wrap:anywhere}@media(max-width:800px){.capability-grid{grid-template-columns:1fr}}

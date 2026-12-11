@@ -51,6 +51,9 @@ def make_server(service, port=8765):
             try:
                 if path == '/api/health':
                     self.respond(200, {'product': 'DingCodeAssistant', 'protocol': 1})
+                elif path == '/api/capabilities':
+                    from .local_codex import overview
+                    self.respond(200, overview())
                 elif path == '/api/setup':
                     self.respond(200, dict(setup_status(), auth=service.auth.status(), codex_auth=service.codex_auth.status()))
                 elif path == '/api/state':

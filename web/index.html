@@ -5,7 +5,7 @@
   <aside class="sidebar">
     <a class="brand" href="/"><span class="brand-icon">D</span><span>钉小助<small>你的技术回复工作台</small></span></a>
     <div class="nav-label">工作空间</div>
-    <nav><button id="nav-inbox" class="nav active"><span>◫</span>回复审核 <b id="nav-count">0</b></button><button id="nav-settings" class="nav"><span>⚙</span>资料与监听</button><button id="nav-knowledge" class="nav"><span>▤</span>聊天知识库</button></nav>
+    <nav><button id="nav-inbox" class="nav active"><span>◫</span>回复审核 <b id="nav-count">0</b></button><button id="nav-settings" class="nav"><span>⚙</span>资料与监听</button><button id="nav-knowledge" class="nav"><span>▤</span>聊天知识库</button><button id="nav-capabilities" class="nav"><span>◇</span>能力管理</button></nav>
     <div class="sidebar-note"><span class="tiny-dot"></span> 由你决定何时发送<p>自动分析代码和文档，草稿留给你审核。每一条回复都需要你的确认。</p></div>
     <div class="account"><div class="avatar">我</div><div id="account-name">个人工作空间</div></div>
   </aside>
@@ -32,6 +32,16 @@
         <section class="inbox"><div class="panel-head"><h2>消息队列</h2><select id="filter" aria-label="筛选任务"><option value="pending">待处理</option><option value="all">全部记录</option><option value="sent">已发送</option></select></div><div id="task-list"></div><p class="list-foot">全部待办与最近 200 条已处理记录</p></section>
         <section id="detail" class="detail"><div class="empty-state"><div class="empty-icon">✓</div><h2>回复之前，先有依据</h2><p>收到群里 @你的消息后，助手会分析相关资料并生成草稿。<br>也可以先试运行一个 Crushie 问题。</p><span class="pill">确认前不会发送任何消息</span></div></section>
       </div>
+    </section>
+    <section id="capabilities-view" hidden>
+      <section class="settings-card">
+        <div class="panel-head"><h2>复用本机 Codex</h2><button id="capability-refresh" class="secondary">刷新本机能力</button></div>
+        <p>工具与 Skills 在本机 Codex 中统一配置。钉小助每次处理待办时重新读取，不需要复制安装命令、密钥或维护第二份连接。</p>
+        <p id="local-codex-source" class="muted"></p>
+        <p class="notice">自动核查只允许 MCP 服务声明为只读的工具；写操作及未标注工具不会自动执行。请只使用可信服务，只读标注不是远程系统的权限沙箱。审批、发布、发送消息仍不开放自动执行。</p>
+        <p class="muted">普通消息分析保持隔离。待办复用用户 Skills 与直接配置的 MCP；不继承 shell、插件执行、通知钩子和免确认写权限，桌面应用专属浏览器不能保证继承。依赖这些功能的步骤会受限。连接状态以实际任务调用为准。</p>
+        <div id="capability-list"></div>
+      </section>
     </section>
     <section id="knowledge-view" hidden>
       <section class="settings-card">

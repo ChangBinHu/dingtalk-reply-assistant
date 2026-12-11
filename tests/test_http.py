@@ -37,6 +37,13 @@ class HttpTests(unittest.TestCase):
         return {'Content-Type': 'application/json', 'X-Assistant-Token': self.service.token,
                 'Origin': f'http://127.0.0.1:{self.port}'}
 
+    def test_capabilities_are_read_only_native_overview(self):
+        from unittest.mock import patch
+        with patch('assistant_app.local_codex.overview',return_value={'source':'local_codex','servers':[],'skills':[]}) as read:
+            code,data=self.request('GET','/api/capabilities')
+            self.assertEqual(code,200);self.assertEqual(data['source'],'local_codex');read.assert_called_once()
+        self.assertEqual(self.request('POST','/api/capabilities',{'action':'save'},self.headers())[0],404)
+
     def test_task_list_keeps_only_image_matching_context(self):
         from unittest.mock import patch
         row={'id':'image','text':'[图片消息](mediaId=x)','draft':'reply','analysis':{},'receipt':'',
