@@ -7,11 +7,35 @@ import time
 from contextlib import contextmanager
 
 
-def classify_reply(task, message, own_id, conversation_id):
+def usable_style_text(text):
+    return (isinstance(text,str) and 2 <= len(text.strip()) <= 2000
+            and not re.search(r'(?i)mediaId\s*=|dws chat message download-media|\[(?:图片消息|语音消息|视频消息|文件消息|互动卡片)\]',text)
+            and not re.fullmatch(r'\s*\[[^\]]+\]\s*',text)
+            and not re.search(r'(?i)(密码|验证码|password|passwd|api.?key|access.?token|secret|私钥)\s*[:：=]|-----BEGIN .*PRIVATE KEY',text))
+
+
+def adjacent_reply(task,message,messages,conversation_id):
+    # Only a private, chronological, uninterrupted question -> reply pair is evidence.
+    if task.get('kind')!='private':return False
+    rows=[m for m in messages if m.get('conversationId')==conversation_id]
+    try:
+        from datetime import datetime
+        rows=sorted(rows,key=lambda m:datetime.strptime(m['createTime'],'%Y-%m-%d %H:%M:%S'))
+        hits=[i for i,m in enumerate(rows) if m.get('messageId')==message['messageId']]
+        if len(hits)!=1 or hits[0]==0:return False
+        previous=rows[hits[0]-1]
+        gap=(datetime.strptime(message['createTime'],'%Y-%m-%d %H:%M:%S')-datetime.strptime(previous['createTime'],'%Y-%m-%d %H:%M:%S')).total_seconds()
+        return (0 < gap <= 300 and previous.get('messageId')==task['event_key'].rsplit(':',1)[-1]
+                and bool(previous.get('senderId')) and previous['senderId']!=message['senderId']
+                and previous.get('text','').strip()==task.get('text','').strip())
+    except (ValueError,KeyError,TypeError):return False
+
+
+def classify_reply(task, message, own_id, conversation_id, messages=()):
     text = message.get('text')
     if (not own_id or not conversation_id or message.get('senderId') != own_id
             or message.get('conversationId') != conversation_id or not message.get('messageId')
-            or not isinstance(text, str) or not 2 <= len(text.strip()) <= 2000
+            or not usable_style_text(text) or not usable_style_text(task.get('text'))
             or re.search(r'(?i)(密码|验证码|password|passwd|api.?key|access.?token|secret)\s*[:：=]', text)
             or message.get('messageAiSendFlag') or text.strip() == task.get('draft', '').strip()):
         return None
@@ -19,7 +43,7 @@ def classify_reply(task, message, own_id, conversation_id):
     original_id = task['event_key'].rsplit(':', 1)[-1]
     if quoted.get('messageId'):
         return 'learned' if quoted['messageId'] == original_id else None
-    return 'pending'
+    return 'learned' if adjacent_reply(task,message,messages,conversation_id) else None
 
 
 class Memory:
@@ -36,6 +60,17 @@ class Memory:
             if 'manual' not in columns:db.execute("ALTER TABLE styles ADD COLUMN manual TEXT NOT NULL DEFAULT ''")
             db.execute('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
             db.execute("INSERT OR IGNORE INTO state VALUES ('since', ?)", (str(time.time()),))
+
+        self.clean_legacy_samples()
+
+    def clean_legacy_samples(self):
+        with self.db() as db:
+            rows=list(db.execute("SELECT * FROM samples WHERE status!='deleted'"))
+            for row in rows:
+                if row['status']=='pending' or not usable_style_text(row['reply']) or not usable_style_text(row['question']):
+                    if row['status'] in ('learned','historical'):
+                        db.execute("UPDATE styles SET summary=manual,fingerprint='',attempted=0,error='' WHERE profile=?",(row['profile'],))
+                    db.execute("UPDATE samples SET status='deleted',question='',reply='',sender='',target='',task_id='' WHERE id=?",(row['id'],))
 
     @contextmanager
     def db(self):
@@ -56,6 +91,7 @@ class Memory:
             db.execute("UPDATE state SET value=? WHERE key='since'", (str(time.time()),))
 
     def add(self, task, message, status):
+        if status not in ('learned','historical') or not usable_style_text(message.get('text')) or not usable_style_text(task.get('text')):return False
         key = hashlib.sha256((task['profile']+'\0'+message['conversationId']+'\0'+message['messageId']).encode()).hexdigest()
         with self.db() as db:
             changed=db.execute('INSERT OR IGNORE INTO samples VALUES (?,?,?,?,?,?,?,?,?,?)',
@@ -65,11 +101,10 @@ class Memory:
 
     def list(self):
         with self.db() as db:
-            return [dict(r) for r in db.execute("SELECT * FROM samples WHERE status != 'deleted' ORDER BY created DESC LIMIT 200")]
+            return [dict(r) for r in db.execute("SELECT * FROM samples WHERE status IN ('learned','historical') ORDER BY created DESC LIMIT 200")]
 
     def confirm(self, sample_id):
-        with self.db() as db:
-            db.execute("UPDATE samples SET status='learned' WHERE id=? AND status='pending'", (sample_id,))
+        raise ValueError('样本已改为自动筛选，无需逐条确认')
 
     def remove(self, sample_id):
         with self.db() as db:

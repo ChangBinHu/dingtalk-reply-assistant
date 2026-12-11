@@ -1,4 +1,5 @@
 """Bounded history initialization. Only verified self-authored text is learned."""
+from .memory import usable_style_text
 import json
 import re
 import threading
@@ -11,7 +12,7 @@ ZONE=ZoneInfo('Asia/Shanghai')
 def eligible(message,own,drafts):
     text=message.get('text','')
     return bool(own and message.get('sender_id')==own and message.get('key') and message.get('target')
-        and isinstance(text,str) and 2<=len(text.strip())<=2000
+        and usable_style_text(text)
         and not message.get('ai') and not message.get('forwarded') and text.strip() not in drafts
         and not re.search(r'(?i)(密码|验证码|password|passwd|api.?key|access.?token|secret|私钥)\s*[:：=]|-----BEGIN .*PRIVATE KEY',text)
         and not re.fullmatch(r'\s*\[[^\]]+\]\s*',text))

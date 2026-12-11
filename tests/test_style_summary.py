@@ -96,7 +96,7 @@ class EditableStyleTests(unittest.TestCase):
    initial=m.style_view('a')
    with self.assertRaises(ValueError):m.save_style('a','过期编辑',0)
    with self.assertRaises(ValueError):m.save_style('a','字'*301,initial['updated'])
-   task=dict(id='t',profile='a',kind='private',target='c',sender='',text='')
+   task=dict(id='t',profile='a',kind='private',target='c',sender='',text='如何检查配置')
    m.add(task,dict(messageId='1',conversationId='c',text='先看配置。'),'learned')
    u=StyleSummary(m);u.update('a',Model('短句直接。'),now=initial['updated']+86401)
    self.assertEqual(m.style_view('a')['summary'],'不要替我承诺时间。\n短句直接。')

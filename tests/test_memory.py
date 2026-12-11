@@ -17,7 +17,7 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(classify_reply(self.task(), self.message(), 'me', 'cid1'), 'learned')
         self.assertIsNone(classify_reply(self.task(), self.message(senderId='other'), 'me', 'cid1'))
         self.assertIsNone(classify_reply(self.task(), self.message(conversationId='other'), 'me', 'cid1'))
-        self.assertEqual(classify_reply(self.task(), self.message(quotedMessage={}), 'me', 'cid1'), 'pending')
+        self.assertIsNone(classify_reply(self.task(), self.message(quotedMessage={}), 'me', 'cid1'))
         self.assertIsNone(classify_reply(self.task(), self.message(quotedMessage={'messageId':'different'}), 'me', 'cid1'))
         self.assertIsNone(classify_reply(self.task(), self.message(text='请提供配置'), 'me', 'cid1'))
         self.assertIsNone(classify_reply(self.task(), self.message(messageAiSendFlag='DWS'), 'me', 'cid1'))
@@ -37,15 +37,33 @@ class MemoryTests(unittest.TestCase):
             self.assertEqual(memory.list(),[])
             self.assertEqual(memory.context(task)['examples'],[])
 
-    def test_pending_not_used_until_confirmed(self):
+    def test_pending_and_media_are_discarded_on_upgrade(self):
         with tempfile.TemporaryDirectory() as root:
-            memory=Memory(Path(root)/'memory.db');task=self.task()
-            memory.add(task,self.message(),'pending')
-            self.assertEqual(memory.context(task)['examples'],[])
-            memory.confirm(memory.list()[0]['id'])
-            self.assertEqual(len(memory.context(task)['examples']),1)
-            memory.clear()
-            self.assertEqual(memory.context(task)['examples'],[])
+            path=Path(root)/'memory.db';memory=Memory(path);task=self.task()
+            memory.add(task,self.message(),'learned')
+            with memory.db() as db:db.execute("UPDATE samples SET status='pending'")
+            memory=Memory(path)
+            self.assertEqual(memory.list(),[])
+            self.assertFalse(memory.add(task,self.message(),'learned'))
+            self.assertFalse(memory.add(task,self.message(text='[图片消息](mediaId=123)'),'learned'))
+            self.assertFalse(memory.add(task,self.message(),'pending'))
+
+    def test_private_adjacent_reply_and_interruptions(self):
+        task=dict(self.task(),kind='private')
+        original=dict(messageId='msg-question',senderId='peer',conversationId='cid1',text=task['text'],createTime='2026-12-10 10:00:00')
+        reply=self.message(quotedMessage={},createTime='2026-12-10 10:01:00')
+        self.assertEqual(classify_reply(task,reply,'me','cid1',[reply,original]),'learned')
+        interrupt=dict(original,messageId='unrelated',text='其他问题',createTime='2026-12-10 10:00:30')
+        self.assertIsNone(classify_reply(task,reply,'me','cid1',[original,interrupt,reply]))
+        self.assertIsNone(classify_reply(self.task(),reply,'me','cid1',[original,reply]))
+        self.assertIsNone(classify_reply(task,reply,'me','cid1',[reply]))
+        late=dict(reply,createTime='2026-12-10 10:10:00')
+        self.assertIsNone(classify_reply(task,late,'me','cid1',[original,late]))
+
+    def test_media_noise_never_learned_even_with_quote(self):
+        for text in ['[图片消息](mediaId=abc)','注意：如需下载使用dws chat message download-media命令下载','[语音消息]']:
+            self.assertIsNone(classify_reply(self.task(),self.message(text=text),'me','cid1'))
+
 
 
 class MemoryServiceTests(unittest.TestCase):

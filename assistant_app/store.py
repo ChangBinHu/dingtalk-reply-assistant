@@ -25,6 +25,9 @@ class Store:
                 version INTEGER NOT NULL DEFAULT 1, send_uuid TEXT NOT NULL,
                 receipt TEXT NOT NULL DEFAULT '', created REAL NOT NULL, updated REAL NOT NULL)''')
 
+            if 'action' not in {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}:
+                db.execute("ALTER TABLE tasks ADD COLUMN action TEXT NOT NULL DEFAULT '{}'")
+
     @contextmanager
     def db(self):
         conn = sqlite3.connect(self.path, timeout=10)
@@ -40,7 +43,7 @@ class Store:
         if row is None:
             raise KeyError('任务不存在')
         item = dict(row)
-        for key in ('analysis', 'snapshot'):
+        for key in ('analysis', 'snapshot', 'action'):
             item[key] = json.loads(item[key])
         return item
 
@@ -79,6 +82,15 @@ class Store:
                 ) WHERE position=1
             ) ORDER BY created DESC, rowid DESC''')]
 
+    def next_auto_action(self):
+        with self.db() as db:
+            row=db.execute("SELECT * FROM tasks WHERE status='action_ready' AND source='live' AND json_extract(snapshot,'$.rule_decision.auto_pending')=1 ORDER BY created LIMIT 1").fetchone()
+            return self.unpack(row) if row else None
+
+    def reply_work_pending(self):
+        with self.db() as db:
+            return db.execute("SELECT 1 FROM tasks WHERE status IN ('queued','analyzing') LIMIT 1").fetchone() is not None
+
     def next_queued(self):
         with self.db() as db:
             row = db.execute("SELECT * FROM tasks WHERE status='queued' ORDER BY created LIMIT 1").fetchone()
@@ -98,7 +110,7 @@ class Store:
             if task['status'] not in expected_statuses or (version is not None and task['version'] != version):
                 raise Conflict('任务或草稿已变化，请刷新后重新审核')
             changes = dict(changes, version=task['version']+1, updated=time.time())
-            allowed = {'status', 'project_id', 'draft', 'analysis', 'snapshot', 'error', 'receipt', 'version', 'updated'}
+            allowed = {'status', 'project_id', 'draft', 'analysis', 'snapshot', 'action', 'error', 'receipt', 'version', 'updated'}
             if not changes.keys() <= allowed:
                 raise ValueError('非法任务字段')
             db.execute('UPDATE tasks SET '+','.join(f'{k}=?' for k in changes)+' WHERE id=?',
@@ -111,10 +123,11 @@ class Store:
     def finish_analysis(self, task_id, analysis, snapshot):
         reply = analysis.get('reply', '').strip()
         no_reply=analysis.get('needs_reply') is False
-        if not reply and not no_reply:
+        todo=isinstance(analysis.get('action_plan'),dict)
+        if not reply and not no_reply and not todo:
             raise ValueError('模型未生成回复草稿')
         return self.update(task_id, {'analyzing'}, {
-            'status': 'resolved' if no_reply else 'review', 'draft': '' if no_reply else reply, 'analysis': json.dumps(analysis, ensure_ascii=False),
+            'status': 'action_ready' if todo else 'resolved' if no_reply else 'review', 'draft': '' if no_reply else reply, 'analysis': json.dumps(analysis, ensure_ascii=False),
             'snapshot': json.dumps(snapshot, ensure_ascii=False), 'error': ''})
 
     def needs_project(self, task_id):
@@ -124,16 +137,16 @@ class Store:
         return self.update(task_id, {'queued', 'analyzing'}, {'status': 'failed', 'error': str(error)[:1000]})
 
     def requeue(self, task_id, version, project_id):
-        return self.update(task_id, {'review', 'failed', 'needs_project', 'queued', 'resolved'},
-                           {'status': 'queued', 'project_id': project_id, 'draft': '', 'analysis': '{}', 'error': ''}, version)
+        return self.update(task_id, {'review', 'failed', 'needs_project', 'queued', 'resolved', 'action_ready', 'action_failed', 'action_blocked', 'action_done'},
+                           {'status': 'queued', 'project_id': project_id, 'draft': '', 'analysis': '{}', 'action': '{}', 'error': ''}, version)
 
     def edit_draft(self, task_id, version, text):
         if not isinstance(text, str) or not text.strip() or len(text) > 15000:
             raise ValueError('回复不能为空且不能超过 15000 字符')
-        return self.update(task_id, {'review'}, {'draft': text.strip()}, version)
+        return self.update(task_id, {'review','action_done','action_blocked'}, {'draft': text.strip()}, version)
 
     def dismiss(self, task_id, version):
-        return self.update(task_id, {'queued', 'analyzing', 'review', 'needs_project', 'failed'},
+        return self.update(task_id, {'queued', 'analyzing', 'review', 'needs_project', 'failed','action_ready','action_done','action_blocked','action_failed'},
                            {'status': 'dismissed'}, version)
 
     def resolve(self, task_id, version, reason):
@@ -146,7 +159,7 @@ class Store:
         task = self.get(task_id)
         if task['source'] != 'live' or not task['draft'].strip():
             raise Conflict('测试消息或空草稿不能发送')
-        return self.update(task_id, {'review'}, {'status': 'sending'}, version)
+        return self.update(task_id, {'review','action_done'}, {'status': 'sending'}, version)
 
     def sent(self, task_id, receipt):
         return self.update(task_id, {'sending'}, {'status': 'sent', 'receipt': receipt, 'error': ''})
@@ -155,8 +168,22 @@ class Store:
         return self.update(task_id, {'sending'}, {'status': 'send_unknown',
                            'error': '发送结果未确认，请在钉钉核实。为避免重复，本工具不会自动重发。'})
 
+    def start_action(self, task_id, version, project_id, analysis):
+        return self.update(task_id, {'action_ready','action_failed','action_blocked'},
+            {'status':'action_running','project_id':project_id,'analysis':json.dumps(analysis,ensure_ascii=False),'action':'{}','draft':'','error':''}, version)
+
+    def finish_action(self, task_id, version, result):
+        status='action_blocked' if result.get('blocked') else 'action_done'
+        return self.update(task_id, {'action_running'}, {'status':status,'action':json.dumps(result,ensure_ascii=False),
+            'draft':result.get('reply',''), 'error':''},version)
+
+    def fail_action(self, task_id, version, error):
+        return self.update(task_id, {'action_running'}, {'status':'action_failed','error':error[:1000]},version)
+
     def recover(self):
         with self.db() as db:
+            db.execute("UPDATE tasks SET snapshot=json_set(snapshot,'$.rule_decision.auto_pending',json('false'),'$.rule_decision.reason','服务重启，自动待办转人工确认'),version=version+1 WHERE status='action_ready' AND json_extract(snapshot,'$.rule_decision.auto_pending')=1")
+            db.execute("UPDATE tasks SET status='action_failed',version=version+1,error='处理因服务重启中断，请手动重试；未自动继续执行' WHERE status='action_running'")
             db.execute("UPDATE tasks SET status='queued',version=version+1 WHERE status='analyzing'")
             db.execute("""UPDATE tasks SET status='send_unknown',version=version+1,
                        error='发送时服务中断，请到钉钉核实；不会自动重发' WHERE status='sending'""")

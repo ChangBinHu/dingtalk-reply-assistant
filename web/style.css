@@ -14,3 +14,9 @@
 @keyframes knowledge-progress-flow{from{background-position:150% 0}to{background-position:-150% 0}}
 .knowledge-progress-row progress:indeterminate,.knowledge-progress-row progress:indeterminate::-webkit-progress-bar{background:linear-gradient(90deg,#e3ece8 30%,#75a99a 50%,#e3ece8 70%);background-size:200% 100%;animation:knowledge-progress-flow 2s linear infinite}
 @media(prefers-reduced-motion:reduce){.knowledge-progress-row progress:indeterminate,.knowledge-progress-row progress:indeterminate::-webkit-progress-bar{animation:none}}
+
+.action-task{padding:20px;border:1px solid var(--border,#dce4ed);border-radius:12px;background:#f7faf9;display:grid;gap:12px}.action-task label{display:grid;gap:8px}.action-task textarea{min-height:90px}.action-patch{max-height:480px;overflow:auto;white-space:pre}.badge.action_ready,.badge.action_running{color:#146b60;background:#e7f4ef}
+
+.required-mark{color:#c53636;font-weight:700;margin-left:3px}
+
+.rule-delete{color:#b42318;background:#fff1f0;border:1px solid #f0aaa3;border-radius:8px;padding:10px 16px;min-height:40px;font-weight:600;white-space:nowrap}.rule-delete:hover{background:#ffe2df;border-color:#d76a60}

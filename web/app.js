@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const labels = {queued:'排队中',analyzing:'分析中',needs_project:'待选资料',review:'待审核',sent:'已发送',sending:'发送中',send_unknown:'待核实发送',failed:'分析失败',dismissed:'已忽略',resolved:'已处理'};
+const labels = {action_ready:'待开始处理',action_running:'处理中',action_done:'处理完成 · 待审阅',action_blocked:'需要补充',action_failed:'处理未完成',queued:'排队中',analyzing:'分析中',needs_project:'待选资料',review:'待审核',sent:'已发送',sending:'发送中',send_unknown:'待核实发送',failed:'分析失败',dismissed:'已忽略',resolved:'已处理'};
 let state, tasks = [], current = null, selected = null, filter = 'pending', view = 'inbox', dirty = false, prepared = null, polling = false;
 function el(tag, className, text) { const node = document.createElement(tag); if(className) node.className = className; if(text !== undefined) node.textContent = text; return node; }
 function toast(text) { $('toast').textContent = text; $('toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => $('toast').hidden = true, 5000); }
@@ -12,7 +12,9 @@ async function api(path, body) {
 function action(fn) { return async event => { const button = event.currentTarget; button.disabled = true; try { await fn(event); } catch(e) { toast(e.message); } finally { button.disabled = false; } }; }
 function badge(status) { return el('span','badge '+status,labels[status] || status); }
 function time(value) { return new Date(value*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}); }
-function setView(next) {
+function setView(next, updateRoute=true) {
+  if(!['inbox','settings','knowledge'].includes(next))next='inbox';
+  if(updateRoute && location.hash!=='#'+next)history.pushState(null,'','#'+next);
   view = next; $('knowledge-view').hidden=next!=='knowledge';$('nav-knowledge').classList.toggle('active',next==='knowledge'); $('inbox-view').hidden = next !== 'inbox'; $('settings-view').hidden = next !== 'settings';
   $('nav-inbox').classList.toggle('active',next==='inbox'); $('nav-settings').classList.toggle('active',next==='settings');
   $('page-title').textContent = next==='inbox' ? '回复审核' : '资料与监听';
@@ -37,8 +39,8 @@ function renderStatus() {
   }));
 }
 function renderList() {
-  $('count-review').textContent = tasks.filter(t=>t.status==='review').length;
-  $('count-working').textContent = tasks.filter(t=>['queued','analyzing'].includes(t.status)).length;
+  $('count-review').textContent = tasks.filter(t=>['review','action_ready','action_done','action_failed','action_blocked'].includes(t.status)).length;
+  $('count-working').textContent = tasks.filter(t=>['queued','analyzing','action_running'].includes(t.status)).length;
   $('count-sent').textContent = tasks.filter(t=>t.status==='sent').length;
   $('nav-count').textContent = tasks.filter(t=>!['sent','dismissed','resolved'].includes(t.status)).length;
   const shown = tasks.filter(t=>filter==='all'||(filter==='sent'?t.status==='sent':!['sent','dismissed','resolved'].includes(t.status)));
@@ -58,10 +60,13 @@ function renderDetail() {
   const t=current, detail=$('detail'); detail.replaceChildren();
   const head=el('div','detail-header'), title=el('div'); title.append(el('h2','',t.sender),el('small','',(t.source==='sample'?'本地试运行 · 不会发送':t.kind==='group'?'群提醒':'私聊')+' · '+time(t.created))); head.append(title,badge(t.status));
   const body=el('div','detail-body'); body.append(section('原始问题',el('div','original',t.text)));
+  const decision=t.snapshot?.rule_decision;
+  if(decision)body.append(el('p','notice','处理规则：'+({auto:'自动处理',ignore:'直接忽略',manual:'人工确认'}[decision.mode]||'人工确认')+' · '+decision.reason));
   if(t.error)body.append(el('div','notice',t.error));
+  if(t.analysis.action_plan)renderAction(t,body);
   const project=state.config.projects.find(p=>p.id===t.project_id);
   if(t.status==='analyzing'||t.status==='queued')body.append(el('p','muted','正在匹配资料来源并分析本地内容，通常需要 1～3 分钟。你可以离开页面，任务会继续处理。'));
-  if(t.analysis.summary) {
+  if(t.analysis.summary&&!t.analysis.action_plan) {
     body.append(section('分析结论'+(project?' · '+project.name:''),el('h3','',t.analysis.summary)));
     body.append(el('div','analysis-text',t.analysis.analysis||''));
     const refs=el('div','evidence-list');
@@ -75,7 +80,7 @@ function renderDetail() {
       if(snap.knowledge_query)box.append(el('p','muted','本次知识检索问题'),el('pre','',snap.knowledge_query));
       for(const note of c.notes||[])box.append(el('p','muted',note));body.append(box);
     }
-    if(t.analysis.needs_reply===false)body.append(el('p','muted','根据本次分析，无需继续回复。'));
+    if(t.analysis.needs_reply===false&&!t.analysis.action_plan)body.append(el('p','muted','根据本次分析，无需继续回复。'));
     if(snap.images && snap.images.status!=='none')body.append(el('p',snap.images.status==='ready'?'muted':'uncertainties',snap.images.note));
     if(snap.chat_knowledge?.length) {const k=el('details');k.append(el('summary','','本次交给 Codex 的历史知识片段'));for(const item of snap.chat_knowledge)k.append(el('p','muted',(item.sender||'历史来源')+' · '+item.timestamp),el('pre','',item.body));body.append(k);}
     if(snap.path) {
@@ -86,26 +91,74 @@ function renderDetail() {
   }
   if(t.draft) {
     const area=el('div','draft-area'); area.append(el('div','section-label','回复草稿 · 可修改后发送'));
-    const input=el('textarea'); input.id='draft-input'; input.value=t.draft; input.setAttribute('aria-label','回复草稿'); input.disabled=t.status!=='review'; input.oninput=()=>dirty=true; area.append(input);
+    const input=el('textarea'); input.id='draft-input'; input.value=t.draft; input.setAttribute('aria-label','回复草稿'); input.disabled=!['review','action_done','action_blocked'].includes(t.status); input.oninput=()=>dirty=true; area.append(input);
     const actions=el('div','actions');
-    if(t.status==='review') {
+    if(['review','action_done'].includes(t.status)) {
       const save=el('button','secondary push-left','保存草稿'); save.onclick=action(saveDraft);
       const send=el('button','primary',t.source==='sample'?'试运行不可发送':'审核并发送'); send.disabled=t.source==='sample';
       send.onclick=action(async()=>{ await saveDraft(); prepared={id:current.id,version:current.version}; $('send-target').textContent=(current.kind==='group'?'群聊':'私聊')+' · '+current.sender+' · 目标 '+current.target; $('send-preview').textContent=current.draft; $('send-dialog').showModal(); }); actions.append(save,send);
     }
+    if(t.status==='action_blocked'){const save=el('button','secondary','保存草稿');save.onclick=action(saveDraft);actions.append(save);area.append(el('p','muted','处理方案待确认，草稿尚未发送。'));}
     area.append(actions); body.append(area);
   }
-  if(['review','failed','needs_project','queued','resolved'].includes(t.status)) {
+  if(['review','failed','needs_project','queued','resolved','action_ready','action_failed','action_blocked','action_done'].includes(t.status)) {
     const row=el('div','actions'), select=el('select'); select.setAttribute('aria-label','选择分析项目');
     const automatic=el('option','','自动匹配资料来源'); automatic.value=''; select.append(automatic);
     for(const p of state.config.projects){const option=el('option','',p.name);option.value=p.id;select.append(option);}select.value=t.project_id;
     const analyze=el('button','secondary','重新分析'); analyze.onclick=action(async()=>{if(dirty&&!confirm('重新分析将覆盖未保存的草稿，继续？'))return;current=await api('/api/tasks/'+t.id+'/analyze',{version:t.version,project_id:select.value});dirty=false;renderDetail();await refresh();}); row.append(select,analyze);body.append(row);
   }
-  if(['review','failed','needs_project','queued','analyzing'].includes(t.status)) {
+  if(['review','failed','needs_project','queued','analyzing','action_ready','action_failed','action_blocked','action_done'].includes(t.status)) {
     const actions=el('div','actions'), dismiss=el('button','danger','忽略这条消息'); dismiss.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/dismiss',{version:t.version});dirty=false;renderDetail();await refresh();});actions.append(dismiss);body.append(actions);
   }
   detail.append(head,body);
 }
+function renderAction(t,body) {
+  const plan=t.analysis.action_plan, box=el('section','action-task');
+  if(t.status==='action_ready'&&t.snapshot?.rule_decision?.auto_pending)box.append(el('p','notice',(t.snapshot.rule_decision.preparation_only?'条件待确认，已安排自动分析方案':t.snapshot.rule_decision.default_action?'未命中规则，已自动选择处理能力':'已明确命中自动处理规则')+'，等待空闲后执行；开始前仍会核对规则和账号。'));
+  if(plan.workflow?.preparation_only)box.append(el('p','notice','仅自动分析并准备方案：'+plan.workflow.preparation_reason+'；未执行原业务操作。'));
+  if(plan.execution_mode==='auto')box.append(el('p','muted',(plan.workflow?.preparation_only?'本次自动分析并准备方案 · ':plan.workflow?.default_action?'本次未命中规则，自动选择能力并启动 · ':'本次由规则自动启动 · ')+(plan.allow_patch?'可生成修复补丁':'仅检查，不生成补丁')));
+  box.append(el('h3','','待办 · '+(plan.title||'处理任务')));
+  box.append(el('p','muted','点击开始处理后按配置步骤核对资料并展示结果。补丁不会自动应用，消息不会自动发送，也不会上线。'));
+  if(plan.workflow?.operations?.length)box.append(el('p','muted','已选择能力：'+plan.workflow.operations.map(op=>({context:'聊天知识',local:'本地资料',inspect:'代码检查',patch:'补丁建议'}[op.capability]||op.capability)+(op.project_id?' · '+(state.config.projects.find(p=>p.id===op.project_id)?.name||op.project_id):'')).join('；')));
+  if(plan.workflow?.instructions)box.append(el('h4','','处理步骤'),el('pre','',plan.workflow.instructions),el('h4','','完成标准'),el('pre','',plan.workflow.completion));
+  if(['action_ready','action_failed','action_blocked'].includes(t.status)) {
+    const [wrap,goal]=field('处理目标（可补充或修改）',plan.goal,'textarea');goal.setAttribute('aria-label','处理目标');box.append(wrap);
+    if(plan.missing?.length)box.append(el('p','notice','请核对并补充：'+plan.missing.join('；')));
+    const [projectWrap,select]=field('本地资料来源（按能力选择）','','select');select.setAttribute('aria-label','待办代码项目');
+    const blank=el('option','','请选择代码项目');blank.value='';select.append(blank);
+    for(const p of state.config.projects.filter(p=>plan.workflow?.capability==='local'||p.kind!=='knowledge')) {const option=el('option','',p.name);option.value=p.id;select.append(option);}select.value=t.project_id;
+    const start=el('button','primary',t.status==='action_ready'?'开始处理':'重新处理');
+    start.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/start-action',{version:t.version,project_id:select.value,goal:goal.value});dirty=false;renderDetail();await refresh();});
+    projectWrap.hidden=['auto','context','external'].includes(plan.workflow?.capability);box.append(projectWrap,start);
+  } else {
+    box.append(el('p','',plan.goal||''));
+  }
+  if(t.status==='action_running') {
+    box.append(el('p','notice','正在按处理步骤核对资料，可离开页面等待结果。'));
+    const cancel=el('button','secondary','取消处理');cancel.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/cancel-action',{version:t.version});renderDetail();await refresh();});box.append(cancel);
+  }
+  const context=t.snapshot?.conversation_context;
+  if(context) {
+    const source=el('details');source.append(el('summary','','识别待办时采用的聊天上下文'));
+    for(const m of [context.current,...(context.quotes||[]),...(context.nearby||[])].filter(Boolean))source.append(el('p','muted',(m.sender||'')+' · '+(m.time||'')),el('pre','',m.text));
+    for(const note of context.notes||[])source.append(el('p','muted',note));box.append(source);
+  }
+  const result=t.action||{};
+  if(result.summary) {
+    box.append(el('h3','',result.summary),el('p','analysis-text',result.findings||''));
+    if(result.handling_plan?.length){box.append(el('h4','','建议处理方案'));const steps=el('ol');for(const step of result.handling_plan)steps.append(el('li','',step));box.append(steps);}
+    for(const ref of result.evidence||[])box.append(el('p','',ref.path+':'+ref.line+' · '+ref.reason));
+    for(const check of result.checks||[])box.append(el('p','muted',check));
+    if(result.uncertainties?.length)box.append(el('p','notice','仍需核实：'+result.uncertainties.join('；')));
+    if(result.suggested_checks?.length)box.append(el('p','notice','尚未执行的验证：'+result.suggested_checks.join('；')));
+    if(result.patch) {
+      const diff=el('details');diff.append(el('summary','','查看修复补丁（未应用）'),el('pre','action-patch',result.patch));box.append(diff);
+      const download=el('button','secondary','下载修复补丁');download.onclick=()=>{const url=URL.createObjectURL(new Blob([result.patch],{type:'text/plain;charset=utf-8'}));const a=el('a');a.href=url;a.download='dingxiaozhu-'+t.id+'.patch';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};box.append(download);
+    } else if(t.status==='action_done')box.append(el('p','muted','本次检查未生成文件改动，请核对上方检查结论。'));
+  }
+  body.append(box);
+}
+
 async function saveDraft() {
   const text=$('draft-input').value;
   if(text!==current.draft)current=await api('/api/tasks/'+current.id+'/draft',{version:current.version,text});
@@ -131,8 +184,48 @@ function projectCard(project) {
   }return card;
 }
 function contactRow(contact) {const row=el('div','contact-row');for(const [key,title] of [['name','联系人名称'],['user_id','钉钉 userId']]){const [wrap,input]=field(title,contact[key]);input.dataset.key=key;row.append(wrap);}const remove=el('button','danger','移除');remove.onclick=()=>{row.remove();$('no-contacts').hidden=!!$('contacts').children.length;};row.append(remove);return row;}
+function actionRuleCard(rule) {
+  const card=el('div','project-card');card.dataset.id=rule.id;card.dataset.account=rule.account||'';
+  const head=el('div','panel-head'),enabled=el('input');enabled.type='checkbox';enabled.checked=!!rule.enabled;enabled.dataset.ruleKey='enabled';
+  const label=el('label','check');label.append(enabled,document.createTextNode('启用规则'));head.append(label);
+  const remove=el('button','rule-delete','删除规则');remove.type='button';remove.title='删除后点击保存配置生效';remove.onclick=()=>{card.remove();$('no-action-rules').hidden=!!$('action-rules').children.length;toast('规则已移除，点击保存配置后生效');};head.classList.add('wide');head.append(remove);card.append(head);
+  function input(key,title,value) {const [wrap,node]=field(title,value);node.dataset.ruleKey=key;card.append(wrap);return node;}
+  function choice(key,title,items,value) {const [wrap,node]=field(title,'','select');node.dataset.ruleKey=key;for(const [v,name] of items){const option=el('option','',name);option.value=v;node.append(option);}node.value=value;card.append(wrap);return node;}
+  input('name','规则名称',rule.name);input('description','适用场景（描述何时使用这条规则）',rule.description);
+  const mode=choice('mode','处理方式',[['manual','人工确认'],['ignore','直接忽略'],['auto','自动处理']],rule.mode||'manual');
+  choice('kind','会话范围',[['all','全部私聊和群聊'],['private','仅私聊'],['group','仅群聊']],rule.kind||'all');
+  input('target','指定会话 ID（留空为上述全部会话）',rule.target);
+  input('keywords','必含关键词（选填，填写时必须全部出现）',(rule.keywords||[]).join('，'));
+  input('exclude','排除词（选填，出现任意一项则不匹配）',(rule.exclude||[]).join('，'));
+  const projects=[['','无需资料来源 / 请选择'],...state.config.projects.map(p=>[p.id,p.name])];
+  if(rule.project_id&&!projects.some(p=>p[0]===rule.project_id))projects.push([rule.project_id,'项目已移除，请重新选择']);
+  const project=choice('project_id','使用的本地资料来源（按能力选择）',projects,rule.project_id||'');
+  const cap=choice('capability','可用能力（高级选项，默认自动选择）',[['auto','自动选择（根据步骤和消息，可组合能力）'],['context','聊天上下文与知识库分析'],['local','本地资料核对与总结'],['inspect','代码检查和问题定位'],['patch','生成修复补丁建议（不应用）'],['external','业务工具操作（尚未接入，转人工）']],rule.capability||'auto');
+  const [stepsWrap,steps]=field('处理步骤（明确查什么、核对什么、如何处理）',rule.instructions||'','textarea');steps.dataset.ruleKey='instructions';stepsWrap.classList.add('wide');card.append(stepsWrap);
+  const [doneWrap,done]=field('完成标准与转人工条件',rule.completion||'','textarea');done.dataset.ruleKey='completion';doneWrap.classList.add('wide');card.append(doneWrap);
+  function markRequired(node,required) {
+    node.required=required;node.setAttribute('aria-required',String(required));
+    let star=node.parentElement.querySelector('.required-mark');
+    if(!star){const title=el('span');const text=node.parentElement.firstChild;node.parentElement.insertBefore(title,text);title.append(text);star=el('span','required-mark',' *');star.setAttribute('aria-hidden','true');title.append(star);}
+    star.hidden=!required;
+  }
+  function toggleRule(){
+    const ignored=mode.value==='ignore',auto=enabled.checked&&mode.value==='auto';
+    cap.parentElement.hidden=stepsWrap.hidden=doneWrap.hidden=ignored;
+    project.parentElement.hidden=ignored||['auto','context','external'].includes(cap.value);
+    for(const key of ['name','mode','kind'])markRequired(card.querySelector('[data-rule-key="'+key+'"]'),true);
+    markRequired(card.querySelector('[data-rule-key="description"]'),enabled.checked);
+    markRequired(cap,!ignored);markRequired(steps,auto);markRequired(done,auto);
+    markRequired(project,auto&&['local','inspect','patch'].includes(cap.value));
+  }
+  enabled.onchange=mode.onchange=cap.onchange=toggleRule;toggleRule();
+  if(rule.mode==='auto'&&!rule.instructions)card.append(el('p','notice','请补充处理步骤和完成标准，再启用规则。'));
+  card.append(el('p','muted',rule.account?'所属账号：'+rule.account:'启用并保存时绑定当前钉钉账号'));
+  return card;
+}
+
 function renderSettings() {
-  const c=state.config;$('memory-enabled').checked=c.memory_enabled;$('private-mode').value=c.private_mode;$('contacts-card').hidden=c.private_mode!=='contacts';$('listen-at').checked=c.listen_at;$('notifications').checked=c.notifications;$('assistant-avatar').checked=c.assistant_avatar;$('profile').value=c.profile;$('model').value=c.model;
+  const c=state.config;$('action-rules').replaceChildren(...(c.action_rules||[]).map(actionRuleCard));$('no-action-rules').hidden=!!c.action_rules?.length;$('memory-enabled').checked=c.memory_enabled;$('private-mode').value=c.private_mode;$('contacts-card').hidden=c.private_mode!=='contacts';$('listen-at').checked=c.listen_at;$('notifications').checked=c.notifications;$('assistant-avatar').checked=c.assistant_avatar;$('profile').value=c.profile;$('model').value=c.model;
   $('projects').replaceChildren(...c.projects.map(projectCard));$('contacts').replaceChildren(...c.contacts.map(contactRow));$('no-contacts').hidden=!!c.contacts.length;renderStatus();
 }
 async function refresh() {
@@ -149,25 +242,31 @@ $('sample-open').onclick=()=>$('sample-dialog').showModal();$('sample-cancel').o
 $('sample-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const task=await api('/api/sample',{text:$('sample-text').value});$('sample-dialog').close();setView('inbox');await refresh();await selectTask(task.id);}catch(e){toast(e.message);}finally{button.disabled=false;}};
 $('send-cancel').onclick=()=>$('send-dialog').close();
 $('send-confirm').onclick=action(async()=>{if(!prepared)return;current=await api('/api/tasks/'+prepared.id+'/send',{version:prepared.version,confirmed:true});prepared=null;$('send-dialog').close();renderDetail();await refresh();toast(current.status==='sent'?'回复已发送':'发送结果需到钉钉核实，请勿重复发送');});
+$('add-action-rule').onclick=()=>{$('action-rules').append(actionRuleCard({id:'rule_'+Date.now(),enabled:false,keywords:[],exclude:[]}));$('no-action-rules').hidden=true;};
 $('add-project').onclick=()=>$('projects').append(projectCard({id:'project_'+Date.now(),keywords:[]}));
 $('private-mode').onchange=()=>{$('contacts-card').hidden=$('private-mode').value!=='contacts';};
 $('add-contact').onclick=()=>{$('contacts').append(contactRow({}));$('no-contacts').hidden=true;};
 $('save-settings').onclick=action(async()=>{
   const projects=[...$('projects').children].map(card=>{const p={id:card.dataset.id};for(const input of card.querySelectorAll('[data-key]'))p[input.dataset.key]=input.dataset.key==='keywords'?input.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean):input.value.trim();return p;});
   const contacts=[...$('contacts').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(input=>[input.dataset.key,input.value.trim()])));
-  state.config=await api('/api/config',{...state.config,projects,contacts,memory_enabled:$('memory-enabled').checked,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked,assistant_avatar:$('assistant-avatar').checked});toast('配置已保存，提醒设置立即生效');
+  const action_rules=[...$('action-rules').children].map(card=>{const r={id:card.dataset.id,account:card.dataset.account};for(const input of card.querySelectorAll('[data-rule-key]')){const k=input.dataset.ruleKey;r[k]=k==='enabled'?input.checked:['keywords','exclude'].includes(k)?input.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean):input.value.trim();}return r;});
+  state.config=await api('/api/config',{...state.config,projects,contacts,action_rules,memory_enabled:$('memory-enabled').checked,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked,assistant_avatar:$('assistant-avatar').checked});$('action-rules').replaceChildren(...state.config.action_rules.map(actionRuleCard));$('no-action-rules').hidden=!!state.config.action_rules.length;toast('配置已保存，提醒与规则设置立即生效');
 });
+$('save-action-rules').onclick=$('save-settings').onclick;
 $('reconnect').onclick=action(async()=>{await api('/api/reconnect',{});toast('正在重新连接钉钉');});
 async function openLinkedTask() {
   const id=location.hash.slice(1);
   if(!/^[0-9a-f-]{36}$/.test(id))return;
   if(dirty&&!confirm('当前草稿尚未保存，打开提醒任务后放弃修改？'))return;
-  setView('inbox');await selectTask(id);
+  setView('inbox',false);await selectTask(id);
 }
-window.addEventListener('hashchange',()=>{
-  if(location.hash==='#setup') {setView('settings');renderSetup().catch(e=>toast(e.message));}
-  else openLinkedTask().catch(e=>toast(e.message));
-});
+async function restoreRoute() {
+  if(!state)return;
+  const route=location.hash.slice(1);
+  if(/^[0-9a-f-]{36}$/.test(route)){await openLinkedTask();return;}
+  setView(route==='setup'?'settings':route,false);
+}
+window.addEventListener('hashchange',()=>restoreRoute().catch(e=>toast(e.message)));
 async function renderSetup() {
   const setup=await api('/api/setup');
   renderAuth(setup.auth);
@@ -220,7 +319,7 @@ $('setup-settings').onclick=()=>{
     block:'start'
   }));
 };
-refresh().then(async()=>{await renderSetup();if(location.hash!=='#setup')await openLinkedTask();else setView('settings');}).catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);
+refresh().then(async()=>{await restoreRoute();await renderSetup();}).catch(e=>toast(e.message));setInterval(()=>refresh().catch(()=>{$('connection-banner').textContent='本地服务暂时无法连接，请检查后台服务是否运行。';$('connection-banner').hidden=false;}),4000);
 
 let styleDirty=false,styleVersion=0,styleProfile='';
 $('style-summary').oninput=()=>{styleDirty=true;};
@@ -239,16 +338,13 @@ async function renderMemory() {
   $('style-update').disabled=!!data.style_updating||!data.style_enabled;
 
   const learned=data.samples.filter(s=>['learned','historical'].includes(s.status)).length;
-  $('memory-status').textContent=data.status+' 已学习 '+learned+' 条，待确认 '+(data.samples.length-learned)+' 条（最多展示最近 200 条）。';
+  $('memory-status').textContent=data.status+' 已学习 '+learned+' 条（最多展示最近 200 条）。关系不明确的回复已自动跳过。';
   $('memory-samples').replaceChildren(...data.samples.map(sample=>{
     const card=el('div','original');
     card.append(el('h3','',(sample.kind==='group'?'群聊':'私聊')+' · '+sample.sender+' · '+(sample.status==='historical'?'历史风格样本':sample.status==='learned'?'已学习':'待确认回复关系')),
       el('p','','原消息：'+sample.question),el('p','','我的回复：'+sample.reply));
     const row=el('div','actions');
-    if(sample.status==='pending') {
-      const confirm=el('button','secondary','确实是在回复此消息，加入学习');
-      confirm.onclick=action(async()=>{await api('/api/memory',{action:'confirm',id:sample.id});await renderMemory();});row.append(confirm);
-    }
+
     const remove=el('button','danger','删除样本');remove.onclick=action(async()=>{await api('/api/memory',{action:'remove',id:sample.id});await renderMemory();});row.append(remove);card.append(row);return card;
   }));
   if(!data.samples.length)$('memory-samples').append(el('p','muted','尚无样本。开启后会从新发送的相关回复开始学习，未发送草稿不会纳入。'));
@@ -282,14 +378,14 @@ function knowledgeBar(title, metric={}, status='running', note='', complete=fals
   row.append(el('p','muted',speed+eta+(note?' · '+note:'')));return row;
 }
 let knowledgeOffset=0, knowledgeRows=[], knowledgeDirty=false, knowledgeLoading=false;
-for(const id of ['knowledge-enabled','knowledge-share'])$(id).onchange=()=>{knowledgeDirty=true;};
+for(const id of ['knowledge-enabled','knowledge-share','knowledge-concurrency'])$(id).onchange=()=>{knowledgeDirty=true;};
 $('nav-knowledge').onclick=()=>setView('knowledge');
 async function renderKnowledge(){
   if(knowledgeLoading)return;
   knowledgeLoading=true;
   try {
   const data=await api('/api/chat-knowledge?q='+encodeURIComponent($('knowledge-search').value)+'&offset='+knowledgeOffset);
-  if(!knowledgeDirty){$('knowledge-enabled').checked=data.enabled;$('knowledge-share').checked=data.share;}
+  if(!knowledgeDirty){$('knowledge-enabled').checked=data.enabled;$('knowledge-share').checked=data.share;$('knowledge-concurrency').value=String(data.concurrency??4);}
   $('knowledge-storage').textContent='已保存 '+data.stats.count+' 条 · 数据库 '+(data.stats.bytes/1024/1024).toFixed(2)+' MB · 本机目录：'+data.stats.path+' · '+data.incremental;
   const j=data.job, names={idle:'尚未初始化',running:'导入中',paused:'已暂停，可继续',failed:'导入未完成，可重试',complete:'已完成所选范围内接口返回的数据'};
   const retrySeconds=Math.max(0,Math.ceil((j.next_retry_at||0)-Date.now()/1000));
@@ -343,7 +439,7 @@ async function renderKnowledge(){
   $('knowledge-prev').disabled=knowledgeOffset===0;$('knowledge-next').disabled=data.entries.length<50;
   } finally {knowledgeLoading=false;}
 }
-$('knowledge-save').onclick=action(async()=>{state.config=await api('/api/config',{...state.config,knowledge_enabled:$('knowledge-enabled').checked,knowledge_share:$('knowledge-share').checked});knowledgeDirty=false;toast('知识库设置已保存');await renderKnowledge();});
+$('knowledge-save').onclick=action(async()=>{state.config=await api('/api/config',{...state.config,knowledge_enabled:$('knowledge-enabled').checked,knowledge_share:$('knowledge-share').checked,knowledge_concurrency:Number($('knowledge-concurrency').value)});knowledgeDirty=false;toast('知识库设置已保存');await renderKnowledge();});
 $('knowledge-refresh').onclick=action(renderKnowledge);
 $('knowledge-mode').onchange=action(async()=>{knowledgeOffset=0;await renderKnowledge();});
 $('knowledge-summarize').onclick=action(async()=>{await api('/api/chat-knowledge',{action:'summarize'});await renderKnowledge();});

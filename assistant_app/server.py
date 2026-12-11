@@ -67,7 +67,7 @@ def make_server(service, port=8765):
                 elif path == '/api/tasks':
                     tasks = []
                     for t in service.store.list():
-                        item = {k: v for k, v in t.items() if k not in ('analysis', 'snapshot', 'draft', 'receipt')}
+                        item = {k: v for k, v in t.items() if k not in ('analysis', 'snapshot', 'draft', 'receipt', 'action')}
                         # Native image matching needs only a verified current ID and
                         # the closest context anchor, not the full analysis snapshot.
                         snapshot = t.get('snapshot') or {}
@@ -108,7 +108,7 @@ def make_server(service, port=8765):
                 path = urlsplit(self.path).path
                 if path == '/api/config':
                     previous = service.config.get()
-                    result = service.config.save(data)
+                    result = service.config.save(service.bind_action_rules(data))
                     if previous['profile'] != result['profile']:
                         service.knowledge_import.pause()
                     if result['memory_enabled'] and not previous.get('memory_enabled'):
@@ -177,7 +177,11 @@ def make_server(service, port=8765):
                     version = data.get('version')
                     if type(version) is not int:
                         raise ValueError('缺少审核版本，请刷新页面')
-                    if action == 'reconcile':
+                    if action == 'start-action':
+                        result = service.start_action(task_id, version, data.get('project_id',''), data.get('goal'))
+                    elif action == 'cancel-action':
+                        result = service.cancel_action(task_id, version)
+                    elif action == 'reconcile':
                         purpose = data.get('purpose', 'adopt')
                         if purpose not in ('display', 'adopt'):
                             raise ValueError('无效的校验用途')

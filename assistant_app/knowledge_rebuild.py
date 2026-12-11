@@ -59,7 +59,7 @@ class KnowledgeRebuild:
         progress=self.kb.progress.view(('replay',profile,job.get('run')),job.get('processed',0),total,running=running,complete=job['status']=='complete')
         shadow=self.shadows.get(job.get('run'))
         summary=shadow.progress.view(('summary',profile),detail.get('processed',0),detail.get('total',0),running=running,complete=job['status']=='complete') if shadow else dict(done=detail.get('processed',0),total=detail.get('total',0),eta_seconds=0 if job['status']=='complete' else None)
-        return dict(job, progress=progress,summary_progress=summary, current_version=STRATEGY_VERSION, applied_version=r[0] if r else '旧版 / 未重建',
+        return dict(job, progress=progress,summary_progress=summary,summary_workers=sum(w.lock.locked() for w in shadow.topics.workers) if shadow else 0, current_version=STRATEGY_VERSION, applied_version=r[0] if r else '旧版 / 未重建',
                     needs_rebuild=not r or r[0] != STRATEGY_VERSION, total=total)
 
     def path(self, run):
@@ -153,7 +153,7 @@ class KnowledgeRebuild:
                                    (profile,target,mid)).fetchone() or db.execute('SELECT 1 FROM entries WHERE profile=? AND target=? AND message_id=? AND deleted=1',
                                    (profile,target,mid)).fetchone())
 
-    def step(self, profile, model, allowed=lambda: True, batch=100):
+    def step(self, profile, model, allowed=lambda: True, batch=100, model_factory=None, concurrency=4):
         if not self.lock.acquire(False):
             return False
         try:
@@ -182,7 +182,7 @@ class KnowledgeRebuild:
             with self.kb._lock:
                 if not self.allowed(profile,job,allowed):return False
                 job['phase']='summarize';self.save(profile,job)
-            ok = shadow.topics.update(profile,model,allowed=lambda:self.allowed(profile,job,allowed))
+            ok = (shadow.topics.update_parallel(profile,model_factory,concurrency=concurrency,allowed=lambda:self.allowed(profile,job,allowed)) if model_factory else shadow.topics.update(profile,model,allowed=lambda:self.allowed(profile,job,allowed)))
             if not self.allowed(profile,job,allowed):
                 return False
             status = shadow.topics.status(profile)
@@ -190,8 +190,7 @@ class KnowledgeRebuild:
                 if not self.allowed(profile,job,allowed):
                     return False
                 job.update(phase='summarize',pending=status['pending'],summary_total=status['total'],topics=status['count'],error=status['error'])
-                if status['error']:
-                    job.update(retry_at=time.time()+60)
+                job.update(retry_at=time.time()+60 if status['error'] and not model_factory else 0)
                 self.save(profile,job)
             if status['pending'] or status['error']:
                 return ok

@@ -40,6 +40,8 @@
         <label class="check"><input type="checkbox" id="knowledge-enabled"> 持续接收全部私聊与群聊，增量整理知识（不触发额外回复提醒）</label>
         <label class="check"><input type="checkbox" id="knowledge-share"> 允许 Codex 聚类总结业务上下文，并在生成回复时引用最多 4 个相关问题或知识片段</label>
         <p class="muted">知识数据库与筛选处理都在本机；开启 Codex 引用后，筛选后的上下文会分批交给 Codex 总结，生成回复时会提供相关摘要和来源。与回复风格记忆独立，不上传整库，不等同于模型训练。</p>
+        <label>知识整理并发数 <select id="knowledge-concurrency"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4（默认）</option></select></label>
+        <p class="muted">不同会话并行，同一会话依次处理。失败时自动降并发，稳定后逐步恢复；有回复任务时优先处理回复。</p>
         <button id="knowledge-save" class="primary">保存知识库设置</button>
         <p id="knowledge-storage" class="muted"></p>
       </section>
@@ -72,16 +74,17 @@
       <section class="settings-card"><div class="panel-head"><h2>消息监听</h2><button id="reconnect" class="secondary small">重新连接</button></div><label class="check"><input type="checkbox" id="listen-at"> 监听所有群里 @我和 @所有人的消息</label><label class="check"><input type="checkbox" id="notifications"> 开启桌面任务提醒（发现消息、处理中、候选回复）</label><label class="check"><input type="checkbox" id="assistant-avatar"> 显示悬浮小人及动画</label><p class="muted">小人和动画共用此开关，默认开启；消息提醒独立控制。动画遵循系统“减少动态效果”设置。</p><label>私聊监听范围<select id="private-mode"><option value="all">任何人（无需配置联系人）</option><option value="contacts">仅指定联系人</option><option value="off">关闭私聊监听</option></select></label><div class="notice">监听所有人的私聊消息，无需逐个配置联系人；回复需你确认后发送。</div><div id="listeners" class="listeners"></div><div class="two-fields"><label>组织 profile / corpId（可选）<input id="profile" placeholder="留空使用当前钉钉组织"></label><label>Codex 模型（可选）<input id="model" placeholder="留空使用 Codex 默认模型"></label></div><p class="muted">问题与检索到的代码、文档片段会交给你的 Codex 模型服务分析。电脑需保持运行和联网。</p></section>
       <section class="settings-card"><div class="panel-head"><h2>回复风格记忆</h2><button id="memory-refresh" class="secondary small">刷新样本</button></div>
         <label class="check"><input id="memory-enabled" type="checkbox"> 学习相关会话中我已发送的回复，并用于新草稿</label>
-        <p class="muted">只检查助手正在处理的私聊和群聊。明确引用原消息的回复自动学习；关系不明确的样本确认后才学习。原样 AI 草稿不学习。样本保存在本机，生成回复时少量样本会交给当前 Codex 模型参考。</p>
+        <p class="muted">只检查助手正在处理的私聊和群聊。明确引用或私聊上下文能可靠对应的回复自动学习；关系不明确直接跳过，无需逐条确认。图片标识和系统提示自动过滤。原样 AI 草稿不学习。样本保存在本机，生成回复时少量样本会交给当前 Codex 模型参考。</p>
         <label>回复风格（最多 300 字）<textarea id="style-summary" rows="5" maxlength="300" placeholder="从历史消息自动总结，也可以直接填写或修改回复风格。"></textarea></label>
         <p class="muted">自动总结与手动编辑使用同一份风格。手动保存的内容在后续自动更新时保留；清空并保存后可重新自动学习。</p>
         <p id="style-status" class="muted"></p><div class="actions"><button id="style-save" class="primary">保存风格</button><button id="style-update" class="secondary">立即更新风格</button></div>
         <label>历史开始日期（默认近 30 天）<input id="style-history-start" type="date"></label>
         <p class="muted">只筛选本人历史文字，最多 100 条去重样本；将筛选后的回复交给当前 Codex 总结风格（最多 300 字）。不发送钉钉消息。</p>
         <div class="actions"><button id="style-history-init" class="secondary">从历史消息初始化</button><button id="style-history-retry" class="secondary">继续 / 重试初始化</button></div><p id="style-history-status" class="muted" role="status"></p>
-        <p id="memory-status" class="muted"></p><div class="actions"><button id="memory-sync" class="secondary">检查最新回复</button><button id="memory-clear" class="danger">清空全部记忆</button></div><div id="memory-samples"></div>
+        <p id="memory-status" class="muted"></p><div class="actions"><button id="memory-sync" class="secondary">检查最新回复</button><button id="memory-clear" class="danger">清空全部记忆</button></div><details id="memory-samples-details"><summary>查看学习样本（可删除）</summary><div id="memory-samples"></div></details>
       </section>
       <section class="settings-card"><div class="panel-head"><div><h2>资料来源</h2><p>根据名称、业务描述及关键词自动匹配；不明确时交给你选择。</p></div><button id="add-project" class="secondary small">＋ 添加资料来源</button></div><div id="projects"></div></section>
+      <section class="settings-card"><div class="panel-head"><div><h2>事项处理规则</h2><p>命中忽略规则直接忽略，其他命中按规则处理；未命中的待办自动选择能力处理。条件不确定或规则冲突时先自动分析，给出处理方案和待回复草稿，再交给你确认。红色 * 为必填项。</p></div><button id="add-action-rule" class="secondary small">＋ 添加规则</button></div><p class="muted">按适用场景理解消息，判断不明确时先准备处理方案与草稿。关键词与排除词都选填；填写时作为额外限制，留空不代表匹配全部消息。能力默认自动选择，仅使用已接入的能力和资料。规则绑定保存时的钉钉账号；每条规则须明确处理步骤和完成标准；资料与代码按需选择。业务工具尚未接入时转人工，不发送、不应用补丁、不上线。修改规则只影响尚未启动的任务，已开始的任务需手动取消。</p><div id="action-rules"></div><p id="no-action-rules" class="muted">尚未配置规则，已识别的待办将自动选择能力并开始处理；外部操作仍需确认。</p><div class="actions"><button id="save-action-rules" class="primary">保存配置</button></div></section>
       <section class="settings-card" id="contacts-card"><div class="panel-head"><div><h2>私聊联系人</h2><p>填写经过钉钉查询确认的 userId，可随时添加或移除。</p></div><button id="add-contact" class="secondary small">＋ 添加联系人</button></div><div id="contacts"></div><p id="no-contacts" class="muted">尚未配置联系人，私聊监听未启用。</p></section>
     </section>
   </main>

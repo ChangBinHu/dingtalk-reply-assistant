@@ -83,14 +83,15 @@ class HttpTests(unittest.TestCase):
     def test_memory_management_requires_token_and_never_sends(self):
         self.service.knowledge_profile=lambda: 'corp:user'
         task=self.service.store.ingest(dict(key='question',kind='private',target='user',sender='同事',text='问题',source='live',profile='corp:user'))
-        self.service.memory.add(task,dict(messageId='reply',conversationId='cid',text='我看下'),'pending')
+        self.service.memory.add(task,dict(messageId='reply',conversationId='cid',text='我看下'),'learned')
         code,data=self.request('GET','/api/memory')
         self.assertEqual(code,200)
         sample=data['samples'][0]
         code,_=self.request('POST','/api/memory',dict(action='confirm',id=sample['id']))
         self.assertEqual(code,403)
         code,data=self.request('POST','/api/memory',dict(action='confirm',id=sample['id']),self.headers())
-        self.assertEqual(code,200)
+        self.assertEqual(code,400)
+        code,data=self.request('GET','/api/memory')
         self.assertEqual(data['samples'][0]['status'],'learned')
         code,data=self.request('POST','/api/memory',dict(action='remove',id=sample['id']),self.headers())
         self.assertEqual(code,200)
@@ -251,3 +252,17 @@ class HttpTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+    def test_action_start_requires_token_version_and_explicit_click(self):
+        from unittest.mock import patch
+        task=self.service.store.ingest(dict(key='todo',kind='private',target='x',sender='同事',text='检查退款',source='sample',profile=''))
+        self.service.store.start_analysis(task['id'],'')
+        task=self.service.store.finish_analysis(task['id'],dict(needs_reply=False,action_plan=dict(title='检查',goal='检查退款',missing=[],keywords=['refund'])),{})
+        path='/api/tasks/'+task['id']+'/start-action'
+        with patch.object(self.service,'start_action',return_value=dict(status='action_running')) as start:
+            self.assertEqual(self.request('POST',path,dict(version=task['version']))[0],403)
+            self.assertEqual(self.request('POST',path,{},self.headers())[0],400)
+            start.assert_not_called()
+            self.assertEqual(self.request('POST',path,dict(version=task['version'],project_id='p',goal='检查退款'),self.headers())[0],200)
+            start.assert_called_once_with(task['id'],task['version'],'p','检查退款')
+        self.assertEqual(self.sent,[])

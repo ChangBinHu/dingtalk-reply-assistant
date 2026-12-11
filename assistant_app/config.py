@@ -9,9 +9,9 @@ from pathlib import Path
 DEFAULT = {
     'profile': '', 'listen_at': False, 'private_mode': 'off', 'contacts': [],
     'memory_enabled': False, 'style_preferences': '',
-    'knowledge_enabled': False, 'knowledge_share': False,
+    'knowledge_enabled': False, 'knowledge_share': False, 'knowledge_concurrency': 4,
     'notifications': True, 'assistant_avatar': True, 'assistant_animation': True, 'model': '',
-    'projects': [],
+    'projects': [], 'action_rules': [],
 }
 
 
@@ -37,6 +37,8 @@ def validate_config(value):
     for field in ('listen_at', 'notifications', 'assistant_avatar', 'assistant_animation', 'memory_enabled', 'knowledge_enabled', 'knowledge_share'):
         if type(cfg[field]) is not bool:
             raise ValueError(f'{field} 必须为布尔值')
+    if type(cfg['knowledge_concurrency']) is not int or not 1 <= cfg['knowledge_concurrency'] <= 4:
+        raise ValueError('知识整理并发数必须为 1～4 的整数')
     # Keep legacy animation values readable, but the avatar switch owns both.
     cfg['assistant_animation'] = cfg['assistant_avatar']
     if not isinstance(cfg['projects'], list) or len(cfg['projects']) > 30:
@@ -71,6 +73,8 @@ def validate_config(value):
         if not isinstance(contact['name'], str) or not contact['name'].strip():
             raise ValueError('联系人名称不能为空')
         ids.add(contact['user_id'])
+    from .action_rules import validate_rules
+    validate_rules(cfg['action_rules'],cfg['projects'])
     return cfg
 
 
@@ -78,7 +82,10 @@ class Config:
     def __init__(self, path):
         self.path = Path(path)
         self.lock = threading.RLock()
-        self.value = validate_config(json.loads(self.path.read_text()) if self.path.exists() else DEFAULT)
+        loaded=json.loads(self.path.read_text()) if self.path.exists() else DEFAULT
+        for rule in loaded.get('action_rules',[]):
+            if not rule.get('description','').strip():rule['enabled']=False
+        self.value = validate_config(loaded)
         if not self.path.exists():
             self.save(self.value)
 

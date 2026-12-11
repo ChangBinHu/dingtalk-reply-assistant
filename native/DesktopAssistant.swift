@@ -322,7 +322,7 @@ final class DesktopAssistant: NSObject {
     private func render(_ next: ActivityFeed) {
         let items=next.items.filter {!visibility.isHidden($0.id)}
         avatarView.configure(animations:next.animate_avatar ?? true,
-            working:items.contains {$0.status == "analyzing"},
+            working:items.contains {$0.status == "analyzing" || $0.status == "action_running"},
             attention:items.contains {$0.phase == "需要介入"},
             ready:Set(items.filter {$0.status == "review"}.map {$0.id+":"+String($0.version)}))
         reportReminderState("render",visibleCount:items.count)
@@ -471,6 +471,13 @@ final class DesktopAssistant: NSObject {
         if interactionPreview {previewRowClicks += 1;return}
         guard let id=sender.identifier?.rawValue,UUID(uuidString:id) != nil else {return}
         guard !navigating,let opened=feed?.items.first(where:{$0.id == id}) else {return};navigating=true
+        if opened.status.hasPrefix("action_") {
+            navigating=false
+            NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765/#"+id)!)
+            collapsed=true
+            if let feed=feed {render(feed)}
+            return
+        }
         onPrepareNavigate?(id,opened.version)
         var request=URLRequest(url:URL(string:"http://127.0.0.1:8765/api/tasks/"+id+"/conversation")!)
         request.timeoutInterval=20
