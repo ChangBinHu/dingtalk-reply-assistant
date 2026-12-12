@@ -34,9 +34,21 @@ class LocalCodexTests(unittest.TestCase):
     commands.append((args,kw['env']));self.output=Path(args[args.index('--output-last-message')+1])
    def communicate(self,*a,**kw):self.output.write_text('{"ok":true}');return None,''
   with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{'CODEX_HOME':d}),patch('assistant_app.analysis.subprocess.Popen',FakeProcess),patch('assistant_app.local_codex.command',return_value='/test/codex'):
-   Codex().complete('test',{});Codex(local_capabilities=True).complete('test',{})
+   Codex().complete('test',{});Codex('explicit-model',local_capabilities=True).complete('test',{})
   self.assertIn('--ignore-user-config',commands[0][0]);self.assertNotIn('--ignore-user-config',commands[1][0])
   self.assertNotEqual(commands[1][1]['CODEX_HOME'],d)
   args=commands[1][0];self.assertEqual(args[args.index('--sandbox')+1],'read-only');self.assertIn('approval_policy="never"',args)
+  self.assertEqual(args[args.index('--model')+1],'explicit-model')
   for feature in ('shell_tool','apps','plugins','hooks'):
    index=args.index(feature);self.assertEqual(args[index-1],'--disable')
+
+ def test_default_model_does_not_inherit_desktop_selection(self):
+  with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{'CODEX_HOME':d}):
+   cfg=Path(d)/'config.toml'
+   for provider in ('','openai','custom'):
+    original='model="desktop-only"\n'+(f'model_provider="{provider}"\n' if provider else '')
+    cfg.write_text(original)
+    with tempfile.TemporaryDirectory() as temp:
+     snapshot=tomllib.loads((Path(prepare(temp)['CODEX_HOME'])/'config.toml').read_text())
+     self.assertEqual(snapshot.get('model'),'desktop-only' if provider=='custom' else None)
+    self.assertEqual(cfg.read_text(),original)

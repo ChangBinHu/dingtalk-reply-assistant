@@ -12,7 +12,7 @@ from .dingtalk import own_open_id, recent_reply_messages
 
 from .analysis import Analyzer, Codex
 from .action_tasks import ActionRunner
-from .action_rules import decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
+from .action_rules import trial_decision, decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
 import json
 from .style_summary import StyleSummary
 from .style_history import StyleHistory
@@ -30,6 +30,13 @@ from .config import Config
 from .dingtalk import Listener, consume_specs, identity, send_message, conversation_link
 from .store import Conflict, Store
 from .reply_state import ACTIVE, is_acknowledgement, reply_resolution
+
+
+MAX_ACTIONS = 4
+
+
+class ActionBusy(Conflict):
+    """Transient capacity conflict. Leave automatic tasks in the queue."""
 
 
 class Service:
@@ -60,8 +67,7 @@ class Service:
         self.analyzer = analyzer or Analyzer()
         self.rule_planner = semantic_decide
         self.action_lock = threading.Lock()
-        self.action_job = None
-        self.action_thread = None
+        self.action_jobs = {}  # task ID -> (runner, thread)
         self.stop_event = threading.Event()
         self.wake = threading.Event()
         self.listener_lock = threading.Lock()
@@ -459,6 +465,11 @@ class Service:
                     decision=plan_default_action(task,decision,plan,cfg['projects'],snapshot.get('conversation_context',{}),model_name=cfg.get('model',''))
                     if decision.get('default_action'):
                         project_id=decision['project_id'];plan['workflow']=decision
+                if plan and task['source']=='sample' and rule_fingerprint(self.config.get()['action_rules'])==decision['revision']:
+                    decision=trial_decision(task,decision,plan,snapshot.get('trial_mode'),project_id,cfg['projects'])
+                    if decision.get('trial'):
+                        project_id=decision['project_id']
+                        plan['workflow']=decision
                 decision['auto_pending']=decision['mode']=='auto' and bool(plan.get('goal')) and not plan.get('missing')
                 if decision['mode']=='auto' and decision.get('capability')=='external':
                     decision.update(auto_pending=False,mode='manual',reason='业务工具尚未接入，需人工处理')
@@ -494,19 +505,32 @@ class Service:
         except Conflict:pass
 
     def dispatch_auto_action(self):
-        if self.action_thread and self.action_thread.is_alive():return
-        task=self.store.next_auto_action()
-        if not task:return
-        try:self.start_action(task['id'],task['version'],task['project_id'],automatic=True)
-        except Exception:
-            self.hold_auto_action(task,'自动处理未能启动（规则、账号、项目或目标发生变化），请人工确认')
+        for _ in range(MAX_ACTIONS):
+            if self.stop_event.is_set():return
+            task=self.store.next_auto_action()
+            if not task:return
+            try:
+                self.start_action(task['id'],task['version'],task['project_id'],automatic=True)
+            except ActionBusy:
+                return
+            except Exception:
+                self.hold_auto_action(task,'自动处理未能启动（规则、账号、项目或目标发生变化），请人工确认')
 
-    def start_action(self, task_id, version, project_id, goal=None, automatic=False):
+    def start_action(self, task_id, version, project_id, goal=None, automatic=False, *, followup=None):
+        if followup is not None:
+            if automatic or not isinstance(followup, str) or not 1 <= len(followup.strip()) <= 4000:
+                raise ValueError('请输入 1～4000 字的讨论内容')
+            followup = followup.strip()
         with self.action_lock:
             if self.stop_event.is_set():raise Conflict('服务正在退出，请稍后重试')
-            if self.action_thread and self.action_thread.is_alive():raise Conflict('已有待办正在处理，请等待完成或取消')
+            if task_id in self.action_jobs:raise ActionBusy('这条待办正在处理，请勿重复启动')
+            if len(self.action_jobs)>=MAX_ACTIONS:raise ActionBusy(f'已有 {MAX_ACTIONS} 条待办并行处理，请稍后重试')
             task=self.store.get(task_id)
-            if task['version']!=version or task['status'] not in {'action_ready','action_failed','action_blocked'}:raise Conflict('任务已变化，请刷新')
+            if task['version']!=version or task['status'] not in {'action_ready','action_failed','action_blocked','action_replied','action_done'}:raise Conflict('任务已变化，请刷新')
+            if task['status']=='action_done' and not followup:raise Conflict('请填写讨论内容')
+            if followup:
+                project_id=project_id or task['project_id']
+                goal=None
             cfg=self.config.get()
             decision=task['snapshot'].get('rule_decision') or {}
             if automatic:
@@ -535,6 +559,9 @@ class Service:
             if goal is not None:
                 if not isinstance(goal,str) or not goal.strip() or len(goal)>2000:raise ValueError('处理目标需为1～2000字符')
                 plan.update(goal=goal.strip(),missing=[])
+            if followup and (not plan.get('goal') or plan.get('missing')):
+                plan['original_missing']=plan.get('missing',[])
+                plan.update(goal=plan.get('goal') or followup, missing=[])
             if not plan.get('goal') or plan.get('missing'):raise ValueError('请补充并确认处理目标')
             if automatic and rule_fingerprint(self.config.get()['action_rules'])!=decision.get('revision'):raise Conflict('规则已变化')
             plan['workflow']=workflow
@@ -542,28 +569,61 @@ class Service:
             if workflow and (not workflow.get('instructions') or not workflow.get('completion')):raise ValueError('请补充规则处理步骤和完成标准后重新分析')
             plan['execution_mode']='auto' if automatic else 'manual'
             analysis['action_plan']=plan
-            task=self.store.start_action(task_id,version,project_id,analysis)
-            runner=ActionRunner();self.action_job=(task_id,runner)
+            task=self.store.start_action(task_id,version,project_id,analysis,followup=followup)
+            runner=ActionRunner()
+            runner.browser_pages=cfg.get('browser_pages',[])
             def execute():
                 try:
-                    result=runner.run(task,project,cfg.get('model',''))
+                    active,source=task,project
+                    if not automatic and task['source']=='live' and (followup or task.get('discussion')):
+                        active,source=runner.replan(task,project,cfg['projects'],cfg['action_rules'],cfg.get('model',''))
+                        if active is not task:
+                            latest_cfg=self.config.get()
+                            if any(latest_cfg.get(k)!=cfg.get(k) for k in ('projects','action_rules','browser_pages','profile')):
+                                raise ValueError('配置已变化，请重新分析')
+                    result=runner.run(active,source,cfg.get('model',''))
+                    if active is not task:
+                        result['selected_operations']=active['analysis']['action_plan']['workflow']['operations']
+                    if hasattr(runner,'trace'):
+                        runner.record('分析完成，仍需补充' if result.get('blocked') else '分析完成')
+                        result['trace']=runner.trace()
                     self.store.finish_action(task_id,task['version'],result)
                 except Conflict:pass
                 except Exception as exc:
                     reason=str(exc) if isinstance(exc,(ValueError,RuntimeError)) else '源码、模型或补丁校验失败'
-                    try:self.store.fail_action(task_id,task['version'],'处理未完成：'+reason+'。项目文件未修改，可查看目标后重试。')
+                    trace=[]
+                    if hasattr(runner,'trace'):
+                        runner.record('本轮处理失败')
+                        trace=runner.trace()
+                    try:self.store.fail_action(task_id,task['version'],'处理未完成：'+reason,trace)
                     except Conflict:pass
                 finally:
                     with self.action_lock:
-                        if self.action_job and self.action_job[1] is runner:self.action_job=None
-            self.action_thread=threading.Thread(target=execute,daemon=True,name='action-worker')
-            self.action_thread.start()
+                        self.action_jobs.pop(task_id,None)
+                    self.wake.set()
+            thread=threading.Thread(target=execute,daemon=True,name='action-'+task_id[:8])
+            self.action_jobs[task_id]=(runner,thread)
+            try:
+                thread.start()
+            except RuntimeError:
+                self.action_jobs.pop(task_id,None)
+                self.store.fail_action(task_id,task['version'],'处理线程启动失败，请重试')
+                raise
             return task
+
+    def action_trace(self,task_id):
+        job=self.action_jobs.get(task_id)
+        return job[0].trace() if job and hasattr(job[0],'trace') else []
+
+    def action_progress(self, task_id):
+        job = self.action_jobs.get(task_id)
+        return getattr(job[0], 'progress', '') if job else ''
 
     def cancel_action(self, task_id, version):
         with self.action_lock:
             result=self.store.fail_action(task_id,version,'已取消处理；未应用改动，可手动重试')
-            if self.action_job and self.action_job[0]==task_id:self.action_job[1].cancel()
+            job=self.action_jobs.get(task_id)
+            if job:job[0].cancel()
             return result
 
     def approve(self, task_id, version, confirmed):
@@ -624,7 +684,12 @@ class Service:
         self.stop_event.set()
         self.wake.set()
         with self.action_lock:
-            if self.action_job:self.action_job[1].cancel()
+            jobs=list(self.action_jobs.values())
+        for runner,thread in jobs:
+            runner.cancel()
+        deadline=time.monotonic()+3
+        for runner,thread in jobs:
+            thread.join(timeout=max(0,deadline-time.monotonic()))
         if hasattr(self.analyzer, 'cancel'):
             self.analyzer.cancel()
         with self.listener_lock:

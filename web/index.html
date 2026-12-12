@@ -38,7 +38,7 @@
         <div class="panel-head"><h2>复用本机 Codex</h2><button id="capability-refresh" class="secondary">刷新本机能力</button></div>
         <p>工具与 Skills 在本机 Codex 中统一配置。钉小助每次处理待办时重新读取，不需要复制安装命令、密钥或维护第二份连接。</p>
         <p id="local-codex-source" class="muted"></p>
-        <p class="notice">自动核查只允许 MCP 服务声明为只读的工具；写操作及未标注工具不会自动执行。请只使用可信服务，只读标注不是远程系统的权限沙箱。审批、发布、发送消息仍不开放自动执行。</p>
+        <p class="notice">自动核查允许声明只读的工具，并兼容经核验的查询（如 YApi 接口、Ship 环境与配置键名）。不按工具名称猜测权限。写操作不自动执行。请只使用可信服务，只读标注不是远程系统的权限沙箱。审批、发布、发送消息仍不开放自动执行。</p>
         <p class="muted">普通消息分析保持隔离。待办复用用户 Skills 与直接配置的 MCP；不继承 shell、插件执行、通知钩子和免确认写权限，桌面应用专属浏览器不能保证继承。依赖这些功能的步骤会受限。连接状态以实际任务调用为准。</p>
         <div id="capability-list"></div>
       </section>
@@ -98,7 +98,7 @@
       <section class="settings-card" id="contacts-card"><div class="panel-head"><div><h2>私聊联系人</h2><p>填写经过钉钉查询确认的 userId，可随时添加或移除。</p></div><button id="add-contact" class="secondary small">＋ 添加联系人</button></div><div id="contacts"></div><p id="no-contacts" class="muted">尚未配置联系人，私聊监听未启用。</p></section>
     </section>
   </main>
-  <dialog id="sample-dialog"><form id="sample-form"><div class="eyebrow">LOCAL PREVIEW</div><h2>试运行一个问题</h2><p>用本地代码或知识文档生成分析和草稿。试运行消息不能发送到钉钉。</p><label>问题描述<textarea id="sample-text" rows="5" required>Crushie 为什么旧版本的聊天列表看不到故事会话？</textarea></label><div class="actions"><button type="button" id="sample-cancel" class="secondary">取消</button><button class="primary" type="submit">开始分析</button></div></form></dialog>
+  <dialog id="sample-dialog"><form id="sample-form"><div class="eyebrow">LOCAL PREVIEW</div><h2>试运行一个问题</h2><p>只读待办会自动选择本机工具或本地资料并执行。试运行不能发送钉钉消息。</p><label>问题描述<textarea id="sample-text" rows="5" required>Crushie 为什么旧版本的聊天列表看不到故事会话？</textarea></label><div class="actions"><button type="button" id="sample-cancel" class="secondary">取消</button><button class="primary" type="submit">开始分析</button></div></form></dialog>
   <dialog id="send-dialog"><div class="eyebrow">FINAL REVIEW</div><h2>确认发送这条回复？</h2><p id="send-target"></p><pre id="send-preview" class="reply-preview"></pre><p class="muted">点击下方按钮后，将以你的钉钉身份发送。</p><div class="actions"><button id="send-cancel" class="secondary">返回修改</button><button id="send-confirm" class="primary">确认并发送</button></div></dialog>
   <div id="toast" role="status" aria-live="polite" hidden></div>
 </body></html>

@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const labels = {action_ready:'待开始处理',action_running:'处理中',action_done:'处理完成 · 待审阅',action_blocked:'需要补充',action_failed:'处理未完成',queued:'排队中',analyzing:'分析中',needs_project:'待选资料',review:'待审核',sent:'已发送',sending:'发送中',send_unknown:'待核实发送',failed:'分析失败',dismissed:'已忽略',resolved:'已处理'};
+const labels = {action_ready:'待开始处理',action_running:'处理中',action_done:'处理完成 · 待审阅',action_blocked:'需要补充',action_replied:'已回复 · 待继续',action_failed:'处理未完成',queued:'排队中',analyzing:'分析中',needs_project:'待选资料',review:'待审核',sent:'已发送',sending:'发送中',send_unknown:'待核实发送',failed:'分析失败',dismissed:'已忽略',resolved:'已处理'};
 let capabilityData=null;
 let state, tasks = [], current = null, selected = null, filter = 'pending', view = 'inbox', dirty = false, prepared = null, polling = false;
 function el(tag, className, text) { const node = document.createElement(tag); if(className) node.className = className; if(text !== undefined) node.textContent = text; return node; }
@@ -44,9 +44,9 @@ function renderStatus() {
 function renderList() {
   $('count-review').textContent = tasks.filter(t=>['review','action_ready','action_done','action_failed','action_blocked'].includes(t.status)).length;
   $('count-working').textContent = tasks.filter(t=>['queued','analyzing','action_running'].includes(t.status)).length;
-  $('count-sent').textContent = tasks.filter(t=>t.status==='sent').length;
+  $('count-sent').textContent = tasks.reduce((n,t)=>n+(t.reply_count||0)+Number(t.status==='sent'),0);
   $('nav-count').textContent = tasks.filter(t=>!['sent','dismissed','resolved'].includes(t.status)).length;
-  const shown = tasks.filter(t=>filter==='all'||(filter==='sent'?t.status==='sent':!['sent','dismissed','resolved'].includes(t.status)));
+  const shown = tasks.filter(t=>filter==='all'||(filter==='sent'?(t.status==='sent'||t.reply_count>0):!['sent','dismissed','resolved'].includes(t.status)));
   $('task-list').replaceChildren(...shown.map(task=> {
     const button=el('button','task'+(selected===task.id?' selected':''));
     const top=el('div','task-top'); top.append(el('span','task-name',task.sender),badge(task.status));
@@ -65,7 +65,7 @@ function renderDetail() {
   const body=el('div','detail-body'); body.append(section('原始问题',el('div','original',t.text)));
   const decision=t.snapshot?.rule_decision;
   if(decision)body.append(el('p','notice','处理规则：'+({auto:'自动处理',ignore:'直接忽略',manual:'人工确认'}[decision.mode]||'人工确认')+' · '+decision.reason));
-  if(t.error)body.append(el('div','notice',t.error));
+  if(t.error&&t.status!=='action_failed')body.append(el('div','notice',t.error));
   if(t.analysis.action_plan)renderAction(t,body);
   const project=state.config.projects.find(p=>p.id===t.project_id);
   if(t.status==='analyzing'||t.status==='queued')body.append(el('p','muted','正在匹配资料来源并分析本地内容，通常需要 1～3 分钟。你可以离开页面，任务会继续处理。'));
@@ -92,50 +92,229 @@ function renderDetail() {
     for(const x of snap.excerpts||[])excerpts.append(el('h3','',x.path),el('pre','',x.code)); body.append(excerpts);
     } else { body.append(el('p','muted',snap.basis||'未检索代码')); }
   }
+  renderDiscussion(t,body);
+  for(const sent of t.reply_history||[])body.append(section('已发送的回复 · '+time(sent.at),el('pre','reply-preview',sent.text)));
   if(t.draft) {
     const area=el('div','draft-area'); area.append(el('div','section-label','回复草稿 · 可修改后发送'));
     const input=el('textarea'); input.id='draft-input'; input.value=t.draft; input.setAttribute('aria-label','回复草稿'); input.disabled=!['review','action_done','action_blocked'].includes(t.status); input.oninput=()=>dirty=true; area.append(input);
     const actions=el('div','actions');
-    if(['review','action_done'].includes(t.status)) {
+    if(['review','action_done','action_blocked'].includes(t.status)) {
       const save=el('button','secondary push-left','保存草稿'); save.onclick=action(saveDraft);
       const send=el('button','primary',t.source==='sample'?'试运行不可发送':'审核并发送'); send.disabled=t.source==='sample';
       send.onclick=action(async()=>{ await saveDraft(); prepared={id:current.id,version:current.version}; $('send-target').textContent=(current.kind==='group'?'群聊':'私聊')+' · '+current.sender+' · 目标 '+current.target; $('send-preview').textContent=current.draft; $('send-dialog').showModal(); }); actions.append(save,send);
     }
-    if(t.status==='action_blocked'){const save=el('button','secondary','保存草稿');save.onclick=action(saveDraft);actions.append(save);area.append(el('p','muted','处理方案待确认，草稿尚未发送。'));}
+    if(t.status==='action_blocked'&&t.source==='live')area.append(el('p','muted','仅发送回复，待办将保留，可稍后继续处理。'));
     area.append(actions); body.append(area);
   }
-  if(['review','failed','needs_project','queued','resolved','action_ready','action_failed','action_blocked','action_done'].includes(t.status)) {
+  if(['review','failed','needs_project','queued','resolved','action_ready','action_failed','action_blocked','action_replied','action_done'].includes(t.status)) {
     const row=el('div','actions'), select=el('select'); select.setAttribute('aria-label','选择分析项目');
     const automatic=el('option','','自动匹配资料来源'); automatic.value=''; select.append(automatic);
     for(const p of state.config.projects){const option=el('option','',p.name);option.value=p.id;select.append(option);}select.value=t.project_id;
-    const analyze=el('button','secondary','重新分析'); analyze.onclick=action(async()=>{if(dirty&&!confirm('重新分析将覆盖未保存的草稿，继续？'))return;current=await api('/api/tasks/'+t.id+'/analyze',{version:t.version,project_id:select.value});dirty=false;renderDetail();await refresh();}); row.append(select,analyze);body.append(row);
+    const analyze=el('button','secondary','重新分析'); analyze.onclick=action(async()=>{if(dirty&&!confirm('重新分析将覆盖未保存的草稿，继续？'))return;current=await api('/api/tasks/'+t.id+'/analyze',{version:t.version,project_id:select.value});dirty=false;renderDetail();await refresh();}); if(t.analysis.action_plan?.workflow?.capability!=='context')row.append(select);else select.value='';row.append(analyze);
+    const planDetails=body.querySelector('.task-plan');
+    if(planDetails){analyze.textContent='从原消息重新分析';planDetails.append(row);}
+    else body.append(row);
   }
-  if(['review','failed','needs_project','queued','analyzing','action_ready','action_failed','action_blocked','action_done'].includes(t.status)) {
+  if(['review','failed','needs_project','queued','analyzing','action_ready','action_failed','action_blocked','action_replied','action_done'].includes(t.status)) {
     const actions=el('div','actions'), dismiss=el('button','danger','忽略这条消息'); dismiss.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/dismiss',{version:t.version});dirty=false;renderDetail();await refresh();});actions.append(dismiss);body.append(actions);
   }
   detail.append(head,body);
 }
+function chromeReview(initial) {
+  const details=el('details','capability-card');
+  const summary=el('summary','','用 Codex 桌面端的 Chrome 插件核查');
+  const [wrap,input]=field('只读核查目标（请核对网址并移除敏感内容）',initial,'textarea');
+  input.maxLength=2000;
+  const open=el('button','secondary','在 Codex 中预填核查请求');
+  open.type='button';
+  open.onclick=action(async()=>{
+    const {url}=await api('/api/capabilities/chrome',{goal:input.value});
+    if (!url.startsWith('codex://new?prompt=')) throw Error('无法打开 Codex');
+    window.location.assign(url);
+  });
+  details.append(summary,el('p','muted','仅将下方内容带到桌面端新对话。请在 Codex 中确认后开始，结果需手动带回。不会自动审批或发送钉钉消息。'),wrap,open);
+  return details;
+}
+function formatRunTime(seconds) {
+  const n=Math.max(0,Math.floor(seconds));
+  return n<60?n+'s':Math.floor(n/60)+'分 '+String(n%60).padStart(2,'0')+'秒';
+}
+function renderTrace(box,events,live=false) {
+  if(!events?.length)return;
+  let log=box.querySelector(':scope > .run-log');
+  if(!log){
+    log=el('details','run-log');
+    log.append(el('summary'),el('ol'));box.append(log);
+  }
+  const last=events.at(-1);
+  if(log.dataset.last===String(last.at))return;
+  log.dataset.last=last.at;
+  log.firstChild.textContent='处理记录 · '+events.length+' 项'+(live?'':' · 用时 '+formatRunTime(last.at-events[0].at));
+  log.lastChild.replaceChildren(...events.map(event=>{
+    const li=el('li');
+    li.append(el('span','',event.label),el('time','',new Date(event.at*1000).toTimeString().slice(0,8)));
+    return li;
+  }));
+}
+function thinkingLine(label,started) {
+  const line=el('div','discussion-progress'),text=el('span','thinking-label',label);
+  const clock=el('time','thinking-clock',formatRunTime(Date.now()/1000-started));
+  clock.dataset.started=started;
+  text.setAttribute('role','status');line.append(text,clock);
+  return line;
+}
+setInterval(()=>{
+  if(document.hidden||view!=='inbox')return;
+  for(const clock of $('detail').querySelectorAll('.thinking-clock')){
+    const elapsed=formatRunTime(Date.now()/1000-Number(clock.dataset.started));
+    if(clock.textContent!==elapsed)clock.textContent=elapsed;
+  }
+},250);
+let progressRequest=false;
+async function tickDiscussion() {
+  if(document.hidden||view!=='inbox')return;
+  const t=current,box=$('detail').querySelector('.live-turn');
+  if(progressRequest||!box||t?.status!=='action_running')return;
+  progressRequest=true;
+  try {
+    const events=await api('/api/tasks/'+t.id+'/progress');
+    if(current!==t||!box.isConnected)return;
+    if(!events.length){await refresh();return;}
+    const text=box.querySelector('.thinking-label');
+    if(text.textContent!==events.at(-1).label)text.textContent=events.at(-1).label;
+    renderTrace(box,events,true);
+  }catch{
+    if(box.isConnected)box.querySelector('.thinking-label').textContent='暂时无法获取进度，正在重新连接…';
+  }finally{progressRequest=false;}
+}
+setInterval(tickDiscussion,1000);
+
+const discussionInputs=new Map();
+function renderDiscussion(t,body) {
+  const entries=t.discussion||[];
+  const plan=t.analysis.action_plan;
+  const first=t.status==='action_ready';
+  const enabled=plan&&['action_ready','action_failed','action_blocked','action_replied','action_done'].includes(t.status);
+  if(!entries.length&&!enabled&&t.status!=='action_running')return;
+  const panel=el('section','discussion');
+  panel.append(el('h3','','与钉小助讨论'));
+  if(entries.length) {
+    const history=el('div','discussion-log');
+    for(const item of entries) {
+      const mine=item.role==='user';
+      const turn=el('div',mine?'turn mine':'turn');
+      turn.append(el('small','',(mine?'我':'钉小助')+' · '+time(item.at)));
+      if(item.role==='failure')turn.append(el('p','notice',item.text));
+      else if(mine)turn.append(el('div','analysis-text',item.text));
+      else {
+        const r=item.result;
+        const more=el('details');
+        more.append(el('summary','',r.summary||'上轮分析'),el('div','analysis-text',r.findings||''));
+        for(const step of r.handling_plan||[])more.append(el('p','',step));
+        if(r.uncertainties?.length)more.append(el('p','muted','待核实 · '+r.uncertainties.join('；')));
+        if(item.draft)more.append(section('当时的草稿',el('pre','',item.draft)));
+        if(r.patch)more.append(el('pre','action-patch',r.patch));
+        turn.append(more);
+      }
+      renderTrace(turn,item.trace||item.result?.trace);
+      history.append(turn);
+    }
+    panel.append(history);
+    requestAnimationFrame(()=>{history.scrollTop=history.scrollHeight;});
+  }
+  if(t.status==='action_running') {
+    const live=el('div','turn live-turn');
+    live.append(thinkingLine(t.trace?.at(-1)?.label||t.progress||'正在思考…',t.updated));
+    renderTrace(live,t.trace,true);
+    panel.append(live);
+    requestAnimationFrame(tickDiscussion);
+  }else if(t.action?.trace?.length||(entries.length&&t.action?.summary)){
+    const result=el('div','turn run-result');
+    if(t.action?.summary)result.append(el('div','analysis-text','钉小助 · '+t.action.summary+'（详见上方最新结果）'));
+    renderTrace(result,t.action?.trace);
+    panel.append(result);
+  }
+  if(enabled) {
+    const capability=plan.workflow?.capability;
+    const [projectWrap,select]=field('本地资料来源','','select');
+    select.setAttribute('aria-label','待办代码项目');
+    select.append(new Option('请选择资料来源',''));
+    for(const p of state.config.projects.filter(p=>capability==='local'||p.kind!=='knowledge'))select.append(new Option(p.name,p.id));
+    select.value=t.project_id;
+    const chooseProject=!['auto','context','external'].includes(capability) && !(plan.workflow?.operations?.length>1);
+    if(chooseProject)panel.append(projectWrap);
+    if(plan.missing?.length)panel.append(el('p','notice','请在下方补充：'+plan.missing.join('；')));
+    const input=el('textarea');
+    input.rows=3;input.maxLength=4000;input.setAttribute('aria-label','补充信息或继续提问');
+    input.placeholder=first?'可以补充要求，或按原目标开始处理':'补充信息、调整目标或要求重新检查，例如「只对比 base 环境的支付回调配置」';
+    input.value=discussionInputs.get(t.id)||'';
+    input.oninput=()=>discussionInputs.set(t.id,input.value);
+    if(capability==='context'&&!plan.workflow?.preparation_only&&state.config.browser_pages?.length){
+      if(state.config.browser_pages[0]==='*')panel.append(el('p','muted','已允许只读核查任意网站。需要核查时请提供一个完整网址。'));
+      else {
+        const [label,pages]=field('用 Playwright 核查已授权页面','','select');
+        pages.append(new Option('选择网址插入对话',''));
+        for(const url of state.config.browser_pages)pages.append(new Option(url,url));
+        pages.onchange=()=>{
+          if(pages.value&&!input.value.includes(pages.value))input.value=[input.value.trim(),pages.value].filter(Boolean).join('\n');
+          input.oninput();pages.value='';
+        };
+        panel.append(label);
+      }
+    }
+    const row=el('div','actions'),submit=el('button','primary',first?'开始处理':'继续对话 & 执行');
+    row.append(el('span','muted push-left','仅执行已授权的核查和分析，更新方案与草稿。不会修改配置、审批、上线或发送消息。'));
+    async function run(retry=false){
+      const text=retry?'':input.value.trim();
+      if(!text&&!retry&&(!first||plan.missing?.length||!plan.goal)){input.focus();toast('请先填写补充信息或问题');return;}
+      if(dirty&&!confirm('本次处理会替换未保存的回复草稿，确定继续？'))return;
+      const project_id=chooseProject&&!retry?select.value:t.project_id;
+      input.disabled=true;submit.disabled=true;
+      const retryButton=panel.querySelector('.retry-discussion');
+      if(retryButton)retryButton.disabled=true;
+      const pending=thinkingLine('正在提交，核对账号和任务状态…',Date.now()/1000);
+      panel.insertBefore(pending,input);
+      try {
+        const updated=await api('/api/tasks/'+t.id+(text?'/discuss':'/start-action'),{version:t.version,project_id,text});
+        if(!retry)discussionInputs.delete(t.id);
+        if(selected!==t.id)return;
+        current=updated;dirty=false;renderDetail();await refresh();
+      }catch(e){
+        pending.className='notice';pending.textContent=e.message;
+        panel.querySelectorAll('.submit-error').forEach(n=>n.remove());pending.classList.add('submit-error');
+      }finally{input.disabled=false;submit.disabled=false;if(retryButton)retryButton.disabled=false;}
+    }
+    if(t.status==='action_failed'){
+      const retry=el('button','secondary','重试');
+      retry.title='沿用上一次指令，不提交输入框中的新内容';
+      retry.classList.add('retry-discussion');
+      const failure=el('div','discussion-failure notice');
+      failure.setAttribute('role','alert');
+      failure.append(el('span','',t.error||'本轮处理失败，未取得结果'),retry);
+      panel.insertBefore(failure,panel.querySelector('label'));
+      retry.onclick=action(()=>run(true));
+    }
+    submit.onclick=action(()=>run());
+    row.append(submit);panel.append(input,row);
+  }
+  body.append(panel);
+}
+
 function renderAction(t,body) {
   const plan=t.analysis.action_plan, box=el('section','action-task');
-  if(t.status==='action_ready'&&t.snapshot?.rule_decision?.auto_pending)box.append(el('p','notice',(t.snapshot.rule_decision.preparation_only?'条件待确认，已安排自动分析方案':t.snapshot.rule_decision.default_action?'未命中规则，已自动选择处理能力':'已明确命中自动处理规则')+'，等待空闲后执行；开始前仍会核对规则和账号。'));
-  if(plan.workflow?.preparation_only)box.append(el('p','notice','仅自动分析并准备方案：'+plan.workflow.preparation_reason+'；未执行原业务操作。'));
-  if(plan.execution_mode==='auto')box.append(el('p','muted',(plan.workflow?.preparation_only?'本次自动分析并准备方案 · ':plan.workflow?.default_action?'本次未命中规则，自动选择能力并启动 · ':'本次由规则自动启动 · ')+(plan.allow_patch?'可生成修复补丁':'仅检查，不生成补丁')));
+  const trial=plan.workflow?.trial;
+  if(trial)box.append(el('p','muted','试运行 · 自动只读核查，不生成补丁或发送消息。'));
+  if(!trial&&t.status==='action_ready'&&t.snapshot?.rule_decision?.auto_pending)box.append(el('p','notice',(t.snapshot.rule_decision.preparation_only?'条件待确认，已安排自动分析方案':t.snapshot.rule_decision.default_action?'未命中规则，已自动选择处理能力':'已明确命中自动处理规则')+'，等待空闲后执行；开始前仍会核对规则和账号。'));
+  if(plan.workflow?.preparation_only&&!t.action?.selected_operations)box.append(el('p','notice','仅自动分析并准备方案：'+plan.workflow.preparation_reason+'；未执行原业务操作。'));
+  if(!trial&&plan.execution_mode==='auto')box.append(el('p','muted',(plan.workflow?.preparation_only?'本次自动分析并准备方案 · ':plan.workflow?.default_action?'本次未命中规则，自动选择能力并启动 · ':'本次由规则自动启动 · ')+(plan.allow_patch?'可生成修复补丁':'仅检查，不生成补丁')));
   box.append(el('h3','','待办 · '+(plan.title||'处理任务')));
-  box.append(el('p','muted','点击开始处理后按配置步骤核对资料并展示结果。补丁不会自动应用，消息不会自动发送，也不会上线。'));
-  if(plan.workflow?.operations?.length)box.append(el('p','muted','已选择能力：'+plan.workflow.operations.map(op=>({context:'聊天知识',local:'本地资料',inspect:'代码检查',patch:'补丁建议'}[op.capability]||op.capability)+(op.project_id?' · '+(state.config.projects.find(p=>p.id===op.project_id)?.name||op.project_id):'')).join('；')));
-  if(plan.workflow?.instructions)box.append(el('h4','','处理步骤'),el('pre','',plan.workflow.instructions),el('h4','','完成标准'),el('pre','',plan.workflow.completion));
-  if(['action_ready','action_failed','action_blocked'].includes(t.status)) {
-    const [wrap,goal]=field('处理目标（可补充或修改）',plan.goal,'textarea');goal.setAttribute('aria-label','处理目标');box.append(wrap);
-    if(plan.missing?.length)box.append(el('p','notice','请核对并补充：'+plan.missing.join('；')));
-    const [projectWrap,select]=field('本地资料来源（按能力选择）','','select');select.setAttribute('aria-label','待办代码项目');
-    const blank=el('option','','请选择代码项目');blank.value='';select.append(blank);
-    for(const p of state.config.projects.filter(p=>plan.workflow?.capability==='local'||p.kind!=='knowledge')) {const option=el('option','',p.name);option.value=p.id;select.append(option);}select.value=t.project_id;
-    const start=el('button','primary',t.status==='action_ready'?'开始处理':'重新处理');
-    start.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/start-action',{version:t.version,project_id:select.value,goal:goal.value});dirty=false;renderDetail();await refresh();});
-    projectWrap.hidden=['auto','context','external'].includes(plan.workflow?.capability);box.append(projectWrap,start);
-  } else {
-    box.append(el('p','',plan.goal||''));
-  }
+  if(!trial&&t.status==='action_ready')box.append(el('p','muted','点击开始处理后按配置步骤核对资料并展示结果。补丁不会自动应用，消息不会自动发送，也不会上线。'));
+  const details=el('details','task-plan');
+  details.append(el('summary','','处理详情 · 原始目标、步骤和完成标准'),el('h4','','原始目标'),el('pre','',plan.goal||'待补充'));
+  if(plan.workflow?.operations?.length)details.append(el('p','muted','已选择能力：'+plan.workflow.operations.map(op=>({context:trial?'本机 Codex 只读工具':'聊天知识',local:'本地资料',inspect:'代码检查',patch:'补丁建议'}[op.capability]||op.capability)+(op.project_id?' · '+(state.config.projects.find(p=>p.id===op.project_id)?.name||op.project_id):'')).join('；')));
+  if(plan.workflow?.instructions)details.append(el('h4','','处理步骤'),el('pre','',plan.workflow.instructions),el('h4','','完成标准'),el('pre','',plan.workflow.completion));
+  if(['action_ready','action_failed','action_blocked','action_replied','action_done'].includes(t.status))details.append(chromeReview(plan.goal||''));
+  box.append(details);
   if(t.status==='action_running') {
     box.append(el('p','notice','正在按处理步骤核对资料，可离开页面等待结果。'));
     const cancel=el('button','secondary','取消处理');cancel.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/cancel-action',{version:t.version});renderDetail();await refresh();});box.append(cancel);
@@ -147,6 +326,15 @@ function renderAction(t,body) {
     for(const note of context.notes||[])source.append(el('p','muted',note));box.append(source);
   }
   const result=t.action||{};
+  if(result.images)box.append(el('p',result.images.status==='ready'?'muted':'uncertainties',result.images.note));
+  if(result.selected_operations?.length){
+    const names={context:'聊天知识与只读工具',local:'本地资料',inspect:'代码检查'};
+    box.append(el('p','muted','本轮重新选择 · '+result.selected_operations.map(op=>names[op.capability]+(op.project_id?' · '+(state.config.projects.find(p=>p.id===op.project_id)?.name||op.project_id):'')).join('、')));
+  }
+  if(result.tool_calls?.length){
+    box.append(el('h4','','MCP 实际调用记录'));
+    for(const call of result.tool_calls)box.append(el('p','',call.server+' / '+call.tool+' · '+(call.success?'成功':'失败或被拒绝')+(call.elapsed_ms==null?'':' · '+(call.elapsed_ms/1000).toFixed(2)+' 秒')));
+  }else if(trial&&result.summary)box.append(el('p','muted','本次未记录到 MCP 工具调用。'));
   if(result.summary) {
     box.append(el('h3','',result.summary),el('p','analysis-text',result.findings||''));
     if(result.handling_plan?.length){box.append(el('h4','','建议处理方案'));const steps=el('ol');for(const step of result.handling_plan)steps.append(el('li','',step));box.append(steps);}
@@ -244,7 +432,7 @@ $('filter').onchange=()=>{filter=$('filter').value;renderList();};
 $('sample-open').onclick=()=>$('sample-dialog').showModal();$('sample-cancel').onclick=()=>$('sample-dialog').close();
 $('sample-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const task=await api('/api/sample',{text:$('sample-text').value});$('sample-dialog').close();setView('inbox');await refresh();await selectTask(task.id);}catch(e){toast(e.message);}finally{button.disabled=false;}};
 $('send-cancel').onclick=()=>$('send-dialog').close();
-$('send-confirm').onclick=action(async()=>{if(!prepared)return;current=await api('/api/tasks/'+prepared.id+'/send',{version:prepared.version,confirmed:true});prepared=null;$('send-dialog').close();renderDetail();await refresh();toast(current.status==='sent'?'回复已发送':'发送结果需到钉钉核实，请勿重复发送');});
+$('send-confirm').onclick=action(async()=>{if(!prepared)return;current=await api('/api/tasks/'+prepared.id+'/send',{version:prepared.version,confirmed:true});prepared=null;$('send-dialog').close();renderDetail();await refresh();toast(current.status==='action_replied'?'回复已发送，待办已保留':current.status==='sent'?'回复已发送':'发送结果需到钉钉核实，请勿重复发送');});
 $('add-action-rule').onclick=()=>{$('action-rules').append(actionRuleCard({id:'rule_'+Date.now(),enabled:false,keywords:[],exclude:[]}));$('no-action-rules').hidden=true;};
 $('add-project').onclick=()=>$('projects').append(projectCard({id:'project_'+Date.now(),keywords:[]}));
 $('private-mode').onchange=()=>{$('contacts-card').hidden=$('private-mode').value!=='contacts';};
@@ -461,6 +649,37 @@ async function loadCapabilities(){
   const data=await api('/api/capabilities');capabilityData=data;
   $('local-codex-source').textContent='配置来源：'+data.config_path+(data.config_exists?'':'（尚未找到配置文件）')+' · 无需在钉小助中另行保存';
   const list=$('capability-list');list.replaceChildren();
+  const browser=el('article','capability-card');
+  const status=el('p','muted',data.playwright?.installed?'已找到本机服务，连接时请在 Chrome 中允许使用新空白页。':'请安装 Node.js 和 Playwright MCP。');
+  const extension=el('a','','安装官方 Chrome 扩展');
+  extension.href='https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm';
+  extension.target='_blank';extension.rel='noopener noreferrer';
+  const test=el('button','secondary','检测连接');
+  test.disabled=!data.playwright?.installed;
+  test.onclick=action(async()=>{
+    status.textContent='等待 Chrome 授权，请勿勾选已有标签页…';
+    try{status.textContent=(await api('/api/capabilities/playwright',{})).message+'，业务页面仍需单独核查。';}
+    catch(e){status.textContent=e.message;}
+  });
+  const all=el('input');all.type='checkbox';all.checked=state.config.browser_pages?.[0]==='*';
+  const toggle=el('label','check');toggle.append(all,'允许任意网站（使用 Chrome 登录态读取页面）');
+  const [label,pages]=field('允许自动核查的完整 HTTPS 页面（每行一个）',all.checked?'':(state.config.browser_pages||[]).join('\n'),'textarea');
+  label.hidden=all.checked;all.onchange=()=>{label.hidden=all.checked;};
+  pages.placeholder='https://admin.example.com/#/settings';
+  const save=el('button','primary','保存页面授权');
+  save.onclick=action(async()=>{
+    const browser_pages=all.checked?['*']:[...new Set(pages.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];
+    if(!all.checked&&browser_pages.includes('*'))throw Error('请使用上方开关授权任意网站');
+    state.config=await api('/api/capabilities/browser-pages',{browser_pages});
+    if(!all.checked)pages.value=state.config.browser_pages.join('\n');toast('页面授权已保存');
+  });
+  const buttons=el('div','actions');buttons.append(extension,test,save);
+  browser.append(el('h3','','Playwright MCP · Chrome 只读核查'),status,
+    toggle,el('p','muted','开启后，工具类待办原文或手动目标中的单个 HTTP(S) 网页会使用登录态打开，页面文字节选会交给 Codex。链接可能来自其他人，请留意访问风险。每次连接可能需要允许。不会点击提交或审批。关闭并清空地址后停止读取。'),
+    label,buttons);
+  list.append(browser);
+  list.append(el('h3','','Chrome · Codex 桌面插件'),el('p','muted',data.chrome?.available?'已发现并启用 · 需在桌面端确认核查，尚未验证网页访问权限':'请在 Codex 桌面端安装并启用 Chrome 插件后刷新'));
+  if(data.chrome?.available)list.append(chromeReview('检查 Chrome 插件连接，只返回是否连接成功，不列出标签信息。'));
   list.append(el('p',data.cli_available?'muted':'notice',data.cli_available?'本机 CLI：'+data.cli_path:'未找到完整 Codex CLI，请先安装并登录；暂不能复用本机工具。'));
   const head=el('h3','',`MCP 服务（${data.servers.length}）`);list.append(head);
   if(!data.servers.length)list.append(el('p','muted','暂无本机 MCP 配置。请先在 Codex 中安装或配置工具，然后刷新。'));

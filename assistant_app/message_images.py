@@ -61,7 +61,8 @@ def message_images(task):
                 if resources and kind in ('image','picture','richText','richtext'):
                     cid=task['target'] if task['kind']=='group' else parse_qs(urlsplit(conversation_link(task)['url']).query).get('openConversationId',[''])[0]
                     if not cid or message.get('conversationId')!=cid:raise ValueError('图片所属会话不匹配')
-                    resources=list({r['resourceId']:r for r in resources}.values())
+                    seen=task.get('_seen_media',set())
+                    resources=list({r['resourceId']:r for r in resources if r['resourceId'] not in seen}.values())
                     total=0
                     for index,r in enumerate(resources[:task.get('_image_limit',4)]):
                         path=root/f'image-{index}.bin'
@@ -71,7 +72,7 @@ def message_images(task):
                             size=path.stat().st_size
                             if not 0<size<=MAX_IMAGE or total+size>MAX_TOTAL:raise ValueError('图片过大')
                             suffix=image_extension(path);target=path.with_suffix(suffix);path.rename(target)
-                            images.append(str(target));total+=size
+                            images.append(str(target));total+=size;seen.add(r['resourceId'])
                         except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):
                             path.unlink(missing_ok=True)
                     complete=len(images)==len(resources)

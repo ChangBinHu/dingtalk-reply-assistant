@@ -53,7 +53,8 @@ def make_server(service, port=8765):
                     self.respond(200, {'product': 'DingCodeAssistant', 'protocol': 1})
                 elif path == '/api/capabilities':
                     from .local_codex import overview
-                    self.respond(200, overview())
+                    from .browser_review import status
+                    self.respond(200, dict(overview(), playwright=status()))
                 elif path == '/api/setup':
                     self.respond(200, dict(setup_status(), auth=service.auth.status(), codex_auth=service.codex_auth.status()))
                 elif path == '/api/state':
@@ -65,12 +66,15 @@ def make_server(service, port=8765):
                     self.respond(200, service.knowledge_view(query.get('q',[''])[0],int(query.get('offset',['0'])[0])))
                 elif path == '/api/activity':
                     self.respond(200, service.activity())
+                elif path.startswith('/api/tasks/') and path.endswith('/progress') and len(path.split('/'))==5:
+                    self.respond(200, service.action_trace(path.split('/')[3]))
                 elif path.startswith('/api/tasks/') and path.endswith('/conversation') and len(path.split('/')) == 5:
                     self.respond(200, service.conversation(path.split('/')[3]))
                 elif path == '/api/tasks':
                     tasks = []
                     for t in service.store.list():
-                        item = {k: v for k, v in t.items() if k not in ('analysis', 'snapshot', 'draft', 'receipt', 'action')}
+                        item = {k: v for k, v in t.items() if k not in ('analysis', 'snapshot', 'draft', 'receipt', 'action', 'reply_history')}
+                        item['reply_count'] = len(t.get('reply_history', []))
                         # Native image matching needs only a verified current ID and
                         # the closest context anchor, not the full analysis snapshot.
                         snapshot = t.get('snapshot') or {}
@@ -81,10 +85,16 @@ def make_server(service, port=8765):
                                 'conversation_context': {
                                     'current': {'message_id': context['current'].get('message_id', '')},
                                     'nearby': [{'text': m.get('text', '')} for m in (context.get('nearby') or [])[-1:]]}}
+                        if t.get('status')=='action_running':
+                            item['progress']=service.action_progress(t['id'])
                         tasks.append(item)
                     self.respond(200, tasks)
                 elif path.startswith('/api/tasks/') and len(path.split('/')) == 4:
-                    self.respond(200, service.store.get(path.rsplit('/', 1)[1]))
+                    task=service.store.get(path.rsplit('/', 1)[1])
+                    if task['status']=='action_running':
+                        task['progress']=service.action_progress(task['id'])
+                        task['trace']=service.action_trace(task['id'])
+                    self.respond(200, task)
                 elif path in ('/', '/app.js', '/style.css'):
                     file = WEB/('index.html' if path == '/' else path[1:])
                     self.respond(200, file.read_bytes(), (mimetypes.guess_type(str(file))[0] or 'text/plain')+'; charset=utf-8')
@@ -109,8 +119,18 @@ def make_server(service, port=8765):
                 if not isinstance(data, dict):
                     raise ValueError('请求必须是对象')
                 path = urlsplit(self.path).path
-                if path == '/api/config':
+                if path == '/api/capabilities/browser-pages':
+                    with service.config.lock:
+                        result = service.config.save(dict(service.config.get(),browser_pages=data['browser_pages']))
+                elif path == '/api/capabilities/playwright':
+                    from .browser_review import review
+                    result = {'message':review()}
+                elif path == '/api/capabilities/chrome':
+                    from .local_codex import chrome_handoff
+                    result = {'url': chrome_handoff(data.get('goal'))}
+                elif path == '/api/config':
                     previous = service.config.get()
+                    data['browser_pages'] = previous['browser_pages']
                     result = service.config.save(service.bind_action_rules(data))
                     if previous['profile'] != result['profile']:
                         service.knowledge_import.pause()
@@ -180,7 +200,9 @@ def make_server(service, port=8765):
                     version = data.get('version')
                     if type(version) is not int:
                         raise ValueError('缺少审核版本，请刷新页面')
-                    if action == 'start-action':
+                    if action == 'discuss':
+                        result = service.start_action(task_id, version, data.get('project_id',''), followup=data.get('text') or '')
+                    elif action == 'start-action':
                         result = service.start_action(task_id, version, data.get('project_id',''), data.get('goal'))
                     elif action == 'cancel-action':
                         result = service.cancel_action(task_id, version)

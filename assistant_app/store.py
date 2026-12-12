@@ -28,6 +28,13 @@ class Store:
             if 'action' not in {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}:
                 db.execute("ALTER TABLE tasks ADD COLUMN action TEXT NOT NULL DEFAULT '{}'")
 
+            if 'reply_history' not in {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}:
+                db.execute("ALTER TABLE tasks ADD COLUMN reply_history TEXT NOT NULL DEFAULT '[]'")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS task_discussion (
+                task_id TEXT NOT NULL, version INTEGER NOT NULL, entries TEXT NOT NULL,
+                PRIMARY KEY(task_id,version))""")
+
     @contextmanager
     def db(self):
         conn = sqlite3.connect(self.path, timeout=10)
@@ -43,7 +50,7 @@ class Store:
         if row is None:
             raise KeyError('任务不存在')
         item = dict(row)
-        for key in ('analysis', 'snapshot', 'action'):
+        for key in ('analysis', 'snapshot', 'action', 'reply_history'):
             item[key] = json.loads(item[key])
         return item
 
@@ -59,9 +66,18 @@ class Store:
                  str(uuid.uuid4()), now, now))
             return self.unpack(db.execute('SELECT * FROM tasks WHERE event_key=?', (key,)).fetchone())
 
+    def detail(self, db, task_id):
+        task = self.unpack(db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone())
+        rows = db.execute('SELECT entries FROM task_discussion WHERE task_id=? ORDER BY version', (task_id,))
+        entries = [entry for row in rows for entry in json.loads(row['entries'])]
+        if entries:
+            task['discussion'] = entries
+        return task
+
     def get(self, task_id):
         with self.db() as db:
-            return self.unpack(db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone())
+            db.execute('BEGIN')
+            return self.detail(db, task_id)
 
     def list(self, limit=200):
         with self.db() as db:
@@ -84,7 +100,7 @@ class Store:
 
     def next_auto_action(self):
         with self.db() as db:
-            row=db.execute("SELECT * FROM tasks WHERE status='action_ready' AND source='live' AND json_extract(snapshot,'$.rule_decision.auto_pending')=1 ORDER BY created LIMIT 1").fetchone()
+            row=db.execute("SELECT * FROM tasks WHERE status='action_ready' AND (source='live' OR (source='sample' AND json_extract(snapshot,'$.rule_decision.trial')=1)) AND json_extract(snapshot,'$.rule_decision.auto_pending')=1 ORDER BY created LIMIT 1").fetchone()
             return self.unpack(row) if row else None
 
     def reply_work_pending(self):
@@ -103,19 +119,31 @@ class Store:
                 (task['kind'], task['target'], task['profile'], task['created'])).fetchall()
             return [dict(r) for r in reversed(rows)]
 
-    def update(self, task_id, expected_statuses, changes, version=None):
+    def update(self, task_id, expected_statuses, changes, version=None, *, followup=None):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             task = self.unpack(db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone())
             if task['status'] not in expected_statuses or (version is not None and task['version'] != version):
                 raise Conflict('任务或草稿已变化，请刷新后重新审核')
+            # Archive before clearing the live result, atomically with its version check.
+            entries = []
+            if changes.get('action') == '{}' and task['action'] and task['status']!='action_failed':
+                entries.append(dict(role='assistant', at=task['updated'], result=task['action'],
+                                    draft=task['draft']))
+            if followup and task['status']=='action_failed' and task['error']:
+                entries.append(dict(role='failure', at=task['updated'], text=task['error'], trace=task['action'].get('trace',[])))
+            if followup:
+                entries.append(dict(role='user', at=time.time(), text=followup))
+            if entries:
+                db.execute('INSERT INTO task_discussion VALUES (?,?,?)',
+                           (task_id, task['version'], json.dumps(entries, ensure_ascii=False)))
             changes = dict(changes, version=task['version']+1, updated=time.time())
-            allowed = {'status', 'project_id', 'draft', 'analysis', 'snapshot', 'action', 'error', 'receipt', 'version', 'updated'}
+            allowed = {'status', 'project_id', 'draft', 'analysis', 'snapshot', 'action', 'error', 'receipt', 'reply_history', 'send_uuid', 'version', 'updated'}
             if not changes.keys() <= allowed:
                 raise ValueError('非法任务字段')
             db.execute('UPDATE tasks SET '+','.join(f'{k}=?' for k in changes)+' WHERE id=?',
                        (*changes.values(), task_id))
-            return self.unpack(db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone())
+            return self.detail(db, task_id)
 
     def start_analysis(self, task_id, project_id):
         return self.update(task_id, {'queued'}, {'status': 'analyzing', 'project_id': project_id, 'error': ''})
@@ -137,7 +165,7 @@ class Store:
         return self.update(task_id, {'queued', 'analyzing'}, {'status': 'failed', 'error': str(error)[:1000]})
 
     def requeue(self, task_id, version, project_id):
-        return self.update(task_id, {'review', 'failed', 'needs_project', 'queued', 'resolved', 'action_ready', 'action_failed', 'action_blocked', 'action_done'},
+        return self.update(task_id, {'review', 'failed', 'needs_project', 'queued', 'resolved', 'action_ready', 'action_failed', 'action_blocked', 'action_replied', 'action_done'},
                            {'status': 'queued', 'project_id': project_id, 'draft': '', 'analysis': '{}', 'action': '{}', 'error': ''}, version)
 
     def edit_draft(self, task_id, version, text):
@@ -146,7 +174,7 @@ class Store:
         return self.update(task_id, {'review','action_done','action_blocked'}, {'draft': text.strip()}, version)
 
     def dismiss(self, task_id, version):
-        return self.update(task_id, {'queued', 'analyzing', 'review', 'needs_project', 'failed','action_ready','action_done','action_blocked','action_failed'},
+        return self.update(task_id, {'queued', 'analyzing', 'review', 'needs_project', 'failed','action_ready','action_done','action_blocked','action_replied','action_failed'},
                            {'status': 'dismissed'}, version)
 
     def resolve(self, task_id, version, reason):
@@ -159,26 +187,35 @@ class Store:
         task = self.get(task_id)
         if task['source'] != 'live' or not task['draft'].strip():
             raise Conflict('测试消息或空草稿不能发送')
-        return self.update(task_id, {'review','action_done'}, {'status': 'sending'}, version)
+        return self.update(task_id, {'review','action_done','action_blocked'}, {'status': 'sending'}, version)
 
     def sent(self, task_id, receipt):
-        return self.update(task_id, {'sending'}, {'status': 'sent', 'receipt': receipt, 'error': ''})
+        task = self.get(task_id)
+        changes = dict(status='sent',receipt=receipt,error='')
+        if task['action'].get('blocked'):
+            history = task['reply_history'] + [dict(text=task['draft'],at=time.time(),
+                                                     receipt=receipt,send_uuid=task['send_uuid'])]
+            changes.update(status='action_replied',draft='',send_uuid=str(uuid.uuid4()),
+                           reply_history=json.dumps(history,ensure_ascii=False))
+        return self.update(task_id, {'sending'}, changes, task['version'])
 
     def send_unknown(self, task_id):
         return self.update(task_id, {'sending'}, {'status': 'send_unknown',
                            'error': '发送结果未确认，请在钉钉核实。为避免重复，本工具不会自动重发。'})
 
-    def start_action(self, task_id, version, project_id, analysis):
-        return self.update(task_id, {'action_ready','action_failed','action_blocked'},
-            {'status':'action_running','project_id':project_id,'analysis':json.dumps(analysis,ensure_ascii=False),'action':'{}','draft':'','error':''}, version)
+    def start_action(self, task_id, version, project_id, analysis, *, followup=None):
+        return self.update(task_id, {'action_ready','action_failed','action_blocked','action_replied'},
+            {'status':'action_running','project_id':project_id,'analysis':json.dumps(analysis,ensure_ascii=False),'action':'{}','draft':'','error':''}, version, followup=followup)
 
     def finish_action(self, task_id, version, result):
         status='action_blocked' if result.get('blocked') else 'action_done'
         return self.update(task_id, {'action_running'}, {'status':status,'action':json.dumps(result,ensure_ascii=False),
             'draft':result.get('reply',''), 'error':''},version)
 
-    def fail_action(self, task_id, version, error):
-        return self.update(task_id, {'action_running'}, {'status':'action_failed','error':error[:1000]},version)
+    def fail_action(self, task_id, version, error, trace=None):
+        changes={'status':'action_failed','error':error[:1000]}
+        if trace:changes['action']=json.dumps(dict(trace=trace),ensure_ascii=False)
+        return self.update(task_id, {'action_running'}, changes,version)
 
     def recover(self):
         with self.db() as db:

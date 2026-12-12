@@ -95,8 +95,53 @@ class ActionTests(unittest.TestCase):
             running=service.start_action(task['id'],task['version'],'p',self.plan['goal'])
             self.assertTrue(entered.wait(1))
             with self.assertRaises(Conflict):service.start_action(task['id'],task['version'],'p',self.plan['goal'])
-            service.cancel_action(task['id'],running['version']);service.action_thread.join(3)
+            thread=service.action_jobs[task['id']][1]
+            service.cancel_action(task['id'],running['version']);thread.join(3)
         self.assertEqual(service.store.get(task['id'])['status'],'action_failed');service.stop()
+
+    def test_parallel_trials_limit_cancel_and_refill(self):
+        from assistant_app.action_rules import trial_decision, fingerprint
+        service=Service(self.root/'parallel',sender=lambda _:self.fail('must not send'))
+        tasks=[]
+        for i in range(5):
+            task=service.store.ingest(dict(key=str(i),kind='private',target='local-sample',sender='试运行',text=str(i),source='sample',profile=''))
+            plan=dict(goal='只读查询',missing=[])
+            decision=trial_decision(task,dict(revision=fingerprint([])),plan,'tools','',[])
+            decision['auto_pending']=True
+            plan['workflow']=decision
+            service.store.start_analysis(task['id'],'')
+            tasks.append(service.store.finish_analysis(task['id'],dict(action_plan=plan,needs_reply=False),dict(trial_mode='tools',rule_decision=decision)))
+        entered={t['id']:threading.Event() for t in tasks}
+        class Runner:
+            def __init__(self): self.release=threading.Event()
+            def run(self,task,*args):
+                entered[task['id']].set()
+                self.release.wait(5)
+                return dict(blocked=False,summary=task['text'],reply='草稿')
+            def cancel(self):self.release.set()
+        try:
+            with patch('assistant_app.service.ActionRunner',Runner):
+                first=tasks[0]
+                active=service.start_action(first['id'],first['version'],'')
+                service.dispatch_auto_action()
+                self.assertEqual(len(service.action_jobs),4)
+                for key in service.action_jobs:self.assertTrue(entered[key].wait(1))
+                pending=service.store.next_auto_action()
+                self.assertIsNotNone(pending)
+                thread=service.action_jobs[first['id']][1]
+                service.cancel_action(first['id'],active['version'])
+                thread.join(2)
+                self.assertEqual(service.store.get(first['id'])['status'],'action_failed')
+                self.assertEqual(len(service.action_jobs),3)
+                service.dispatch_auto_action()
+                self.assertTrue(entered[pending['id']].wait(1))
+                jobs=list(service.action_jobs.values())
+                for runner,thread in jobs:runner.release.set()
+                for runner,thread in jobs:thread.join(2)
+                for t in tasks[1:]:
+                    self.assertEqual(service.store.get(t['id'])['action']['summary'],t['text'])
+                self.assertFalse(service.action_jobs)
+        finally:service.stop()
 
     def test_account_switch_blocks_start(self):
         service=Service(self.root/'state')

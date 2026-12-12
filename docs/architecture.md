@@ -162,14 +162,28 @@ flowchart TB
 
 未命中规则的待办默认处理（2026-12-11）：semantic_decide仅在无候选或全部明确不匹配时标记no_rule_match；判断不确定、冲突、异常及试运行均不进入默认自动分支。意图识别已产生完整action_plan后，plan_default_action从context/local/inspect/patch中选择最多3项能力，验证项目ID及步骤。默认处理绑定规则revision与任务账号/会话/正文/目标摘要，启动时重新验证并检查当前钉钉账号。消息来源没有变成外部操作授权；实际runner依旧无工具，只读资料、生成待审阅结果/补丁，不发送、不应用、不上线。公告发布等仅允许准备草稿，实际发布由用户完成。
 
-条件不确定与冲突的准备模式：prepare_required覆盖场景不确定、规则冲突、能力校验失败；默认待办缺少目标/信息时也进入preparation_only。该模式固定context操作，不采纳争议规则指令，不生成补丁，保留original_goal/original_missing及preparation_reason。runner必须输出handling_plan和reply，强制blocked且丢弃edits；缺方案或草稿视为失败而非虚报完成。待确认结果保留可编辑草稿，发送状态白名单不扩大。启动前继续核对账号、规则版本及任务身份。
+条件不确定与冲突的准备模式：prepare_required覆盖场景不确定、规则冲突、能力校验失败；默认待办缺少目标/信息时也进入preparation_only。该模式固定context操作，不采纳争议规则指令，不生成补丁，保留original_goal/original_missing及preparation_reason。runner必须输出handling_plan和reply，强制blocked且丢弃edits；缺方案或草稿视为失败而非虚报完成。真实会话的待确认草稿可单独审核发送。收到送达回执后进入 action_replied，保留处理结果和已发历史，清空草稿并轮换发送标识。继续处理须手动启动。试运行、空草稿和送达未知的任务均不可发送。启动前继续核对账号、规则版本及任务身份。
 
 ### 本机 Codex 能力复用
 
 `local_codex.py` 每次读取本机 config.toml；GET /api/capabilities 只返回 MCP 名称、启停状态、传输类型及用户 Skills 路径，不返回命令参数、环境变量、地址或凭据。不维护 capabilities.json，也没有连接配置写接口。
 
-ActionRunner 优先调用完整本机 CLI，普通 Analyzer 保持隔离。无本机 CLI 时待办继续使用内置模型分析已有资料。执行时仅在 TemporaryDirectory 内生成 0600 的配置快照：继承模型/provider、MCP 连接及用户 Skills，链接本机登录文件，结束即删除；原文件不变。MCP default_tools_approval_mode 和逐工具 approval_mode 收敛为 writes，原 prompt 保持 prompt；approval_policy=never 阻止写入、未标注工具和需确认工具执行。保留原 enabled_tools/disabled_tools/omit_tools_from 等限制。
+ActionRunner 优先调用完整本机 CLI，普通 Analyzer 保持隔离。无本机 CLI 时待办继续使用内置模型分析已有资料。执行时仅在 TemporaryDirectory 内生成 0600 的配置快照：继承模型/provider、MCP 连接及用户 Skills，链接本机登录文件，结束即删除；原文件不变。MCP default_tools_approval_mode 和逐工具 approval_mode 收敛为 writes，原 prompt 保持 prompt；approval_policy=never 默认阻止写入、未标注工具和需确认工具执行。旧版 yapi-auto-mcp 使用限定客户端与工具名的只读查询白名单，排除保存接口。保留原 enabled_tools/disabled_tools/omit_tools_from 等限制。
 
 禁用 shell、hooks、apps/plugins、委派、依赖自动安装和桌面浏览器等。CLI 工具发现所需 code_mode_host 保留，使用完整本机 CLI 配套运行文件。MCP 只读标注依赖服务可信度，不能防范服务谎报；本地进程及远程服务自身不受文件只读沙箱全面约束。用户 Skills 的可发现性不代表其所有依赖可执行；桌面专属工具不继承。
 
 真实测试使用隔离 MCP fixture：读取工具返回唯一标记；故意配置免确认的写工具仍被阻止，服务端调用日志仅有 read_record。没有触碰业务审批、消息或部署。
+
+### Playwright MCP 页面核查
+
+能力管理单独保存 browser_pages。空数组关闭，完整 HTTPS 地址数组按页面匹配，仅包含星号的数组表示用户选择任意网站。自动任务只从消息原文提取，手动任务读取处理目标。仅 context 步骤参与，冲突准备阶段跳过。任意网站模式要求唯一 HTTP(S) 域名链接，不接收账号密码、常见签名参数或裸 IP。网址检查不能保证网站可信，也不保证加载页面没有副作用。
+
+服务端通过标准输入输出与本机 Playwright MCP 通信，连接检测只检查标签列表响应，核查时请求新标签并获取页面快照。扩展决定登录态与连接授权。单次连接结束后关闭客户端，临时输出目录随之删除。不向模型暴露浏览器操作接口。快照地址需与目标一致，页面节选上限 12000 字符，优先选取目标标识所在的表格行。模型接收节选和读取时间，输出结论、未核实项及待审核草稿。任务保留调用结果、来源与分析内容，不保存整份原始页面。扩展连接失败或页面无法验证时标为待补充。
+
+### 只读查询与证据范围
+
+待办在准备方案时也可根据消息、图片和讨论主动查询现状。仅将旧版默认方案中的固定聊天限制替换为只读核查，用户自己定义的规则保持原样。准备方案仍保留人工确认、禁止写入和禁止自动发送的限制。
+
+普通 MCP 继续使用 Codex 的只读标注和权限控制。对于缺少标注的查询，按已核验的服务身份和操作逐项适配。YApi 按本机启动命令限制查询集合。HTTP 查询由 readonly_mcp.PROFILES 绑定精确地址、操作、参数、必填字段和输出筛选函数。新服务需先核实接口语义，无法仅凭方法名获得权限。每次运行使用临时 Codex 配置，受限 HTTP 服务只暴露本机标准输入输出适配器，调用时再次校验本机启用、禁用与确认要求。禁止跟随重定向。日志只记录工具、耗时及调用状态。
+
+Ship 支持查询环境、命名空间、服务和配置键。原始配置仅在适配器进程内处理，模型可指定 section 筛选简单 YAML 块映射的子键。行内映射、别名和复杂 YAML 可能无法展开。缺少可读键时需人工核实。键名匹配不能证明配置值一致、已加载或告警已恢复。

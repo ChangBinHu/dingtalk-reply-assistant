@@ -11,6 +11,8 @@ def projection(m,relation):
     text=str(m.get('text',''))
     if SENSITIVE.search(text):text='[敏感内容已省略]'
     return dict(message_id=m.get('messageId',''),sender_id=m.get('senderId',''),sender=m.get('sender',''),
+        has_image=(m.get('messageType') or m.get('msgType')) in ('image','picture') or '[图片' in text or
+                  any(isinstance(r,dict) and r.get('resourceIdType')=='mediaId' for r in m.get('resourceRefs') or []),
         time=m.get('createTime',''),text=text[:1200],relation=relation,
         quoted_id=(m.get('quotedMessage') or {}).get('messageId',''))
 
@@ -91,3 +93,49 @@ def retrieval_query(text, conversation, planning):
         if isinstance(term,str) and 2<=len(term.strip())<=80 and term.strip().casefold() in corpus.casefold():
             if term.strip() not in grounded:grounded.append(term.strip())
     return text[:4000]+('\n上下文检索线索：'+' '.join(grounded) if grounded else '')
+
+
+def image_hint(text):
+    return any(word in text for word in ('上面','上边','上述','前面','刚发','刚才发','截图','图片','看图','如图','图中','图里','配图','张图','附图','这图','照片'))
+
+
+def related_sources(task, conversation, sources, followup, select):
+    """Let the model request only IDs from independently verified conversation history."""
+    current=conversation.get('current')
+    if not sources or not current or not current['sender_id']:
+        return [],[]
+    if any(m.get('has_image') for m in [current,*conversation['quotes']]) and not image_hint(followup):
+        return [],[]
+    fmt='%Y-%m-%d %H:%M:%S'
+    candidates=[]
+    for row in conversation['nearby']:
+        if row['sender_id']!=current['sender_id'] or not row.get('has_image'):continue
+        try:
+            age=datetime.strptime(current['time'],fmt)-datetime.strptime(row['time'],fmt)
+        except (ValueError,TypeError):continue
+        if timedelta()<=age<=timedelta(minutes=30):candidates.append(row)
+    if not candidates:return [],[]
+    if len(candidates)==1 and (image_hint(task.get('text','')) or image_hint(followup)):
+        chosen=candidates
+    else:
+        try:
+            ids=select([m['message_id'] for m in candidates])
+            chosen=[m for m in candidates if m['message_id'] in ids][-4:]
+        except (ValueError,RuntimeError,TypeError,KeyError,OSError,subprocess.TimeoutExpired):
+            return [],['关联图片判断失败，可重试']
+    cid=sources[0][1]['messages'][0]['conversationId']
+    found=[];warnings=[]
+    for row in chosen:
+        try:
+            mid=row['message_id']
+            child=dict(task,event_key=f"{task['profile']}:{cid}:{mid}",_nearby_image=True)
+            data=details(child)
+            messages=data.get('messages',[])
+            if data.get('messagesComplete') is not True or len(messages)!=1:raise ValueError()
+            m=messages[0]
+            if (m.get('conversationId'),m.get('messageId'),m.get('senderId'),m.get('createTime'))!=(
+                    cid,mid,row['sender_id'],row['time']):raise ValueError()
+            found.append((child,data))
+        except (ValueError,RuntimeError,OSError,KeyError,TypeError,subprocess.TimeoutExpired):
+            warnings.append('关联图片来源无法核实，未读取')
+    return found,warnings

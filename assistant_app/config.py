@@ -11,7 +11,7 @@ DEFAULT = {
     'memory_enabled': False, 'style_preferences': '',
     'knowledge_enabled': False, 'knowledge_share': False, 'knowledge_concurrency': 4,
     'notifications': True, 'assistant_avatar': True, 'assistant_animation': True, 'model': '',
-    'projects': [], 'action_rules': [],
+    'projects': [], 'action_rules': [], 'browser_pages': [],
 }
 
 
@@ -25,6 +25,8 @@ def validate_config(value):
         raise ValueError('未知配置字段: '+', '.join(sorted(unknown)))
     cfg = copy.deepcopy(DEFAULT)
     cfg.update(value)
+    from .browser_review import validate_pages
+    validate_pages(cfg['browser_pages'])
     if cfg['private_mode'] not in ('all', 'contacts', 'off'):
         raise ValueError('私聊模式必须为 all、contacts 或 off')
     for field in ('profile', 'model'):
