@@ -2,6 +2,24 @@ import AppKit
 
 @main struct MousePassthroughTests {
     static func main() {
+        precondition(legacyAvatarOrigin("1340 541 70 88 0 0 1512 949 ")==NSPoint(x:1340,y:541))
+        precondition(legacyAvatarOrigin("-1600 200 350 462 -2560 0 2560 1440")==NSPoint(x:-1335,y:574))
+        precondition(legacyAvatarOrigin("invalid")==nil)
+        let screen=NSRect(x:-1280,y:25,width:1280,height:670)
+        for x:CGFloat in [-1280,-525,-70] {
+            for y:CGFloat in [25,320,607] {
+                let fixed=NSRect(x:x,y:y,width:70,height:88)
+                for count in [1,2,3,5,0,1] {
+                    let rect=reminderFrame(avatar:fixed,screen:screen,rows:count)
+                    precondition(screen.contains(rect) && !rect.intersects(fixed))
+                    precondition(rect.height<=44+CGFloat(min(3,count))*110)
+                    precondition(rect.height>=44+(count==0 ? 0 : 110))
+                    precondition(y==25 ? rect.minY==fixed.maxY : rect.maxY==fixed.minY)
+                }
+            }
+        }
+        precondition(avatarOrigin(fromLegacy:NSRect(x:1340,y:541,width:70,height:88))==NSPoint(x:1340,y:541))
+        precondition(avatarOrigin(fromLegacy:NSRect(x:1075,y:167,width:350,height:462))==NSPoint(x:1340,y:541))
         let avatar=NSRect(x:265,y:394,width:70,height:86)
         let card=NSRect(x:0,y:0,width:350,height:394)
         let regions=AssistantMouseRegions(avatar:avatar,card:card)

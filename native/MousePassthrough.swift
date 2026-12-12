@@ -113,3 +113,26 @@ struct AvatarThinkingPulse {
         alpha=0.25+0.55*breath
     }
 }
+
+// Restore the mascot itself, including for users upgrading with an expanded list.
+func legacyAvatarOrigin(_ saved:String) -> NSPoint? {
+    // AppKit's setFrameUsingName may translate the frame to the active monitor.
+    let parts=saved.split(whereSeparator:{$0.isWhitespace}).prefix(4).compactMap {Double($0)}
+    guard parts.count==4,parts.allSatisfy({$0.isFinite}),parts[2]>0,parts[3]>0 else {return nil}
+    return avatarOrigin(fromLegacy:NSRect(x:parts[0],y:parts[1],width:parts[2],height:parts[3]))
+}
+
+func avatarOrigin(fromLegacy frame:NSRect) -> NSPoint {
+    frame.width <= 70 ? frame.origin : NSPoint(x:frame.minX+265,y:frame.maxY-88)
+}
+
+// Only the reminders adapt to space. Keep the direction stable as rows change.
+func reminderFrame(avatar:NSRect,screen:NSRect,rows:Int) -> NSRect {
+    let above=screen.maxY-avatar.maxY
+    let below=avatar.minY-screen.minY
+    let available=max(above,below)
+    let visible=min(min(rows,3),max(1,Int((available-44)/110)))
+    let height=min(available,44+CGFloat(visible)*110)
+    let x=max(screen.minX,min(avatar.minX-265,screen.maxX-350))
+    return NSRect(x:x,y:above>below ? avatar.maxY : avatar.minY-height,width:350,height:height)
+}

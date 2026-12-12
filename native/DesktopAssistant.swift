@@ -54,8 +54,26 @@ private class AssistantAvatar: NSView {
     var onDoubleClick: (() -> Void)? = {
         NSWorkspace.shared.open(URL(string:"http://127.0.0.1:8765")!)
     }
-    override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 {onDoubleClick?()} else {super.mouseDown(with:event)}
+    var onDrag: ((NSPoint, Bool) -> Void)?
+    private var grabPoint:NSPoint?
+    private var dragging=false
+    override func acceptsFirstMouse(for event:NSEvent?) -> Bool {true}
+    override func mouseDown(with event:NSEvent) {
+        grabPoint=nil;dragging=false
+        if event.clickCount==2 {onDoubleClick?();return}
+        grabPoint=event.locationInWindow
+    }
+    override func mouseDragged(with event:NSEvent) {
+        guard let grab=grabPoint,let window=window else {return}
+        let cursor=window.convertPoint(toScreen:event.locationInWindow)
+        let delta=NSPoint(x:event.locationInWindow.x-grab.x,y:event.locationInWindow.y-grab.y)
+        guard dragging || hypot(delta.x,delta.y)>=3 else {return}
+        dragging=true
+        onDrag?(NSPoint(x:cursor.x-grab.x,y:cursor.y-grab.y),false)
+    }
+    override func mouseUp(with event:NSEvent) {
+        if dragging,let window=window {onDrag?(window.frame.origin,true)}
+        grabPoint=nil;dragging=false
     }
     override func draw(_ dirtyRect: NSRect) {
         func shape(_ rect: NSRect, _ radius: CGFloat, _ color: NSColor) {
@@ -175,7 +193,11 @@ final class DesktopAssistant: NSObject {
     private var savedScroll: CGFloat=0
     private var activityRows:[ActivityRow]=[]
     private var toolbarFrame:NSRect?
-    private var compact=false
+    private let avatarPanel=SuggestionPanel(contentRect:NSRect(x:0,y:0,width:70,height:88),
+        styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+    private var avatarPass:AssistantMousePassthrough?
+    private var anchor=NSPoint.zero
+    private let positionKey="DingCodeAvatarOrigin"
     private let interactionPreview=CommandLine.arguments.contains("--preview-reminders")
     private var previewDoubleClicks=0
     private var previewRowClicks=0
@@ -193,7 +215,7 @@ final class DesktopAssistant: NSObject {
     }
     private var collapsed=UserDefaults.standard.bool(forKey:"activityCollapsed")
     private let session=URLSession(configuration:.ephemeral)
-    var visible: Bool {panel.isVisible}
+    var visible: Bool {avatarPanel.isVisible || panel.isVisible}
     var onPrepareNavigate: ((String,Int)->Void)?
     var onNavigate: ((ReplyNavigation)->Void)?
 
@@ -201,13 +223,40 @@ final class DesktopAssistant: NSObject {
         mousePassthrough=AssistantMousePassthrough(window:panel)
         mousePassthrough?.regionProvider = {[weak self] in self?.interactiveRegions() ?? AssistantMouseRegions(avatar:nil,card:nil)}
         panel.title="钉小助 · 任务提醒"
-        panel.level = .floating;panel.isOpaque=false;panel.backgroundColor = .clear
-        panel.hasShadow=true;panel.hidesOnDeactivate=false;panel.isMovableByWindowBackground=true
-        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
-        if !panel.setFrameUsingName("DingCodeActivity") {
-            if let frame=NSScreen.main?.visibleFrame {panel.setFrameOrigin(NSPoint(x:frame.maxX-370,y:frame.minY+30))}
+        for window in [panel,avatarPanel] {
+            window.level = .floating;window.isOpaque=false;window.backgroundColor = .clear
+            window.hasShadow=false;window.hidesOnDeactivate=false;window.isMovableByWindowBackground=false
+            window.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
         }
-        if !interactionPreview {panel.setFrameAutosaveName("DingCodeActivity")}
+        avatarPanel.title="钉小助 · 悬浮助手"
+        avatarPanel.contentView=avatarView
+        avatarView.toolTip="双击打开管理后台；拖动可移动"
+        avatarPass=AssistantMousePassthrough(window:avatarPanel)
+        avatarPass?.regions=AssistantMouseRegions(avatar:avatarView.bounds,card:nil)
+        if let saved=UserDefaults.standard.string(forKey:positionKey) {
+            anchor=NSPointFromString(saved)
+        } else if let legacy=UserDefaults.standard.string(forKey:"NSWindow Frame DingCodeActivity"),
+                  let previous=legacyAvatarOrigin(legacy) {
+            anchor=previous
+        } else if let frame=NSScreen.main?.visibleFrame {
+            anchor=NSPoint(x:frame.maxX-105,y:frame.minY+242)
+        }
+        placeAvatar()
+        if !interactionPreview && UserDefaults.standard.object(forKey:positionKey)==nil {
+            UserDefaults.standard.set(NSStringFromPoint(anchor),forKey:positionKey)
+        }
+        avatarView.onDrag = {[weak self] point,finished in
+            guard let self=self else {return}
+            self.anchor=point
+            self.placeAvatar()
+            self.layoutReminders()
+            if finished && !self.interactionPreview {
+                self.anchor=self.avatarPanel.frame.origin
+                UserDefaults.standard.set(NSStringFromPoint(self.anchor),forKey:self.positionKey)
+            }
+        }
+        NotificationCenter.default.addObserver(self,selector:#selector(screensChanged),
+            name:NSApplication.didChangeScreenParametersNotification,object:nil)
         if interactionPreview {
             collapsed=false;visibility=ReminderVisibility()
             avatarView.onDoubleClick = {[weak self] in
@@ -218,6 +267,29 @@ final class DesktopAssistant: NSObject {
         timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true) {[weak self] _ in self?.refresh()}
         refresh()
     }
+    private func placeAvatar() {
+        let center=NSPoint(x:anchor.x+35,y:anchor.y+44)
+        guard let frame=(NSScreen.screens.first {$0.frame.contains(center)} ?? NSScreen.main)?.visibleFrame else {return}
+        avatarPanel.setFrameOrigin(NSPoint(x:max(frame.minX,min(anchor.x,frame.maxX-70)),
+                                          y:max(frame.minY,min(anchor.y,frame.maxY-88))))
+    }
+    @objc private func screensChanged() {
+        placeAvatar()
+        layoutReminders()
+    }
+    private func layoutReminders() {
+        guard let toolbar=toolbarView,let root=panel.contentView,
+              let screen=(avatarPanel.screen ?? NSScreen.main)?.visibleFrame else {return}
+        let frame=reminderFrame(avatar:avatarPanel.frame,screen:screen,rows:activityRows.count)
+        panel.setFrame(frame,display:true)
+        root.frame=NSRect(origin:.zero,size:frame.size)
+        let above=frame.minY>=avatarPanel.frame.maxY
+        toolbar.frame.origin.y=above ? 4 : frame.height-36
+        toolbarFrame=toolbar.frame
+        listScroll?.frame=NSRect(x:4,y:above ? 44 : 8,width:342,height:max(0,frame.height-44))
+        mousePassthrough?.update()
+    }
+    private weak var toolbarView:NSVisualEffectView?
     private func refresh() {
         if interactionPreview {
             if feed == nil {
@@ -236,12 +308,12 @@ final class DesktopAssistant: NSObject {
                 guard let self=self else {return};self.busy=false
                 guard (response as? HTTPURLResponse)?.statusCode == 200,
                       let data=data,data.count<10_000_000,let next=try? JSONDecoder().decode(ActivityFeed.self,from:data) else {
-                    self.avatarView.suspendAnimation();self.panel.orderOut(nil);self.signature=Data();self.viewedTracker=ViewedReminderTracker();return
+                    self.avatarView.suspendAnimation();self.avatarPanel.orderOut(nil);self.panel.orderOut(nil);self.signature=Data();self.viewedTracker=ViewedReminderTracker();return
                 }
                 self.feed=next
-                guard next.enabled else {self.avatarView.suspendAnimation();self.panel.orderOut(nil);self.signature=Data();self.viewedTracker=ViewedReminderTracker();return}
+                guard next.enabled else {self.avatarView.suspendAnimation();self.avatarPanel.orderOut(nil);self.panel.orderOut(nil);self.signature=Data();self.viewedTracker=ViewedReminderTracker();return}
                 let readChanged=self.observeViewed(next)
-                if data != self.signature || !self.panel.isVisible || readChanged {
+                if data != self.signature || !self.visible || readChanged {
                     self.signature=data;self.render(next)
                 }
             }
@@ -277,6 +349,7 @@ final class DesktopAssistant: NSObject {
             "hiddenCount":visibility.hidden.count,"viewedCount":visibility.viewed.count,"time":Date().timeIntervalSince1970]
         if interactionPreview {
             value["preview"]=true;value["doubleClicks"]=previewDoubleClicks;value["rowClicks"]=previewRowClicks
+            value["avatarX"]=avatarPanel.frame.minX;value["avatarY"]=avatarPanel.frame.minY
             value["windowX"]=panel.frame.minX;value["windowY"]=panel.frame.minY
             value["scrollOffset"]=listScroll?.contentView.bounds.origin.y ?? 0
             value["ignoresMouseEvents"]=panel.ignoresMouseEvents
@@ -301,7 +374,6 @@ final class DesktopAssistant: NSObject {
         return clip
     }
     private func interactiveRegions() -> AssistantMouseRegions {
-        if compact {return AssistantMouseRegions(avatar:avatarView.frame,card:nil)}
         var shapes:[AssistantHitShape]=[]
         if let toolbar=toolbarFrame {shapes.append(AssistantHitShape(rect:toolbar,radius:16))}
         if let scroll=listScroll {
@@ -317,7 +389,7 @@ final class DesktopAssistant: NSObject {
                 shapes.append(AssistantHitShape(rect:scroller.convert(scroller.bounds,to:nil),radius:4,clip:viewport))
             }
         }
-        return AssistantMouseRegions(avatar:feed?.show_avatar == true ? avatarView.frame : nil,card:nil,shapes:shapes)
+        return AssistantMouseRegions(avatar:nil,card:nil,shapes:shapes)
     }
     private func render(_ next: ActivityFeed) {
         let items=next.items.filter {!visibility.isHidden($0.id)}
@@ -328,55 +400,30 @@ final class DesktopAssistant: NSObject {
         reportReminderState("render",visibleCount:items.count)
         let hiddenCount=next.items.filter {visibility.hidden.contains($0.id) && !visibility.viewed.contains($0.id)}.count
         let rows=collapsed ? 0 : min(3,items.count)
-        let avatarHeight: CGFloat=next.show_avatar ? 88 : 0
-        let height=CGFloat(rows)*110+44+avatarHeight
         if let scroll=listScroll {savedScroll=scroll.contentView.bounds.origin.y}
-        listScroll=nil;activityRows=[];toolbarFrame=nil
+        listScroll=nil;activityRows=[];toolbarFrame=nil;toolbarView=nil
+        if next.show_avatar {
+            if !avatarPanel.isVisible {avatarPanel.orderFrontRegardless()}
+        } else {
+            avatarView.suspendAnimation();avatarPanel.orderOut(nil)
+        }
+        avatarView.menu=nil
         if items.isEmpty {
-            guard next.show_avatar else {avatarView.suspendAnimation();panel.orderOut(nil);return}
-            var origin=compact ? panel.frame.origin : NSPoint(x:panel.frame.minX+265,y:panel.frame.maxY-88)
-            let screen=NSScreen.screens.first(where:{$0.visibleFrame.intersects(panel.frame)}) ?? NSScreen.main
-            if let frame=screen?.visibleFrame {
-                origin.x=max(frame.minX,min(origin.x,frame.maxX-70))
-                origin.y=max(frame.minY,min(origin.y,frame.maxY-88))
-            }
-            compact=true
-            panel.setFrame(NSRect(origin:origin,size:NSSize(width:70,height:88)),display:true)
-            let avatar=avatarView
-            avatar.frame=NSRect(x:0,y:0,width:70,height:88)
-            avatar.toolTip="双击打开管理后台；拖动可移动"
+            panel.orderOut(nil);panel.contentView=nil
             let menu=NSMenu()
             if hiddenCount>0 {
                 let restore=NSMenuItem(title:"恢复已隐藏的提醒",action:#selector(restoreReminders),keyEquivalent:"")
                 restore.target=self;menu.addItem(restore)
             }
-            avatar.menu=menu
-            panel.contentView=avatar;panel.hasShadow=false
-            mousePassthrough?.regions=AssistantMouseRegions(avatar:avatar.frame,card:nil)
-            panel.orderFrontRegardless()
+            avatarView.menu=menu
             return
         }
-        var origin=panel.frame.origin
-        if compact {origin.x-=265;origin.y-=height-88;compact=false}
-        panel.hasShadow=false
-        let screen=NSScreen.screens.first(where:{$0.visibleFrame.intersects(panel.frame)}) ?? NSScreen.main
-        if let frame=screen?.visibleFrame {
-            origin.x=max(frame.minX,min(origin.x,frame.maxX-350))
-            origin.y=max(frame.minY,min(origin.y,frame.maxY-height))
-        }
-        panel.setFrame(NSRect(origin:origin,size:NSSize(width:350,height:height)),display:true)
-        let root=NSView(frame:NSRect(x:0,y:0,width:350,height:height))
-        if next.show_avatar {
-            let avatar=avatarView
-            avatar.frame=NSRect(x:265,y:height-88,width:70,height:86)
-            avatar.toolTip="双击打开管理后台；拖动可移动"
-            root.addSubview(avatar)
-        }
-        let top=height-avatarHeight
+        let top=CGFloat(rows)*110+44
+        let root=NSView(frame:NSRect(x:0,y:0,width:350,height:top))
         let toolbar=NSVisualEffectView(frame:NSRect(x:92,y:top-36,width:250,height:32))
         toolbar.material = .hudWindow;toolbar.blendingMode = .behindWindow;toolbar.state = .active
         toolbar.wantsLayer=true;toolbar.layer?.cornerRadius=16;toolbar.layer?.masksToBounds=true
-        root.addSubview(toolbar);toolbarFrame=toolbar.frame
+        root.addSubview(toolbar);toolbarView=toolbar
         toolbar.addSubview(label("\(items.count) 条提醒",size:12,color:.secondaryLabelColor,frame:NSRect(x:12,y:6,width:72,height:20)))
         let toggle=NSButton(title:collapsed ? "展开" : "收起",target:self,action:#selector(toggle))
         toggle.bezelStyle = .inline;toggle.frame=NSRect(x:190,y:5,width:52,height:22)
@@ -427,6 +474,7 @@ final class DesktopAssistant: NSObject {
             scroll.reflectScrolledClipView(scroll.contentView)
         }
         panel.contentView=root
+        layoutReminders()
         mousePassthrough?.regions=interactiveRegions()
         panel.orderFrontRegardless()
     }
