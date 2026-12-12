@@ -11,6 +11,7 @@ from .memory import Memory, classify_reply
 from .dingtalk import own_open_id, recent_reply_messages
 
 from .analysis import Analyzer, Codex
+from . import auto_reply
 from .action_tasks import ActionRunner
 from .action_rules import trial_decision, decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
 import json
@@ -140,7 +141,10 @@ class Service:
                     self.connection_error = ''
                     self.retry_delay = 2
                     for name, args in consume_specs(cfg):
-                        listener = Listener(name, args, lambda msg, p=profile, me=own: self.receive(msg, p, me))
+                        # Contact subscriptions use employee IDs, private event targets use open IDs.
+                        contact=args[args.index('--user')+1] if '--user' in args else ''
+                        listener = Listener(name, args, lambda msg, p=cfg['profile'], me=own, c=contact:
+                                            self.receive(msg, p, me, contact=c))
                         self.listeners.append(listener)
                         listener.start()
                     if cfg['knowledge_enabled']:
@@ -253,6 +257,14 @@ class Service:
         except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):
             return
 
+    def reply_style(self, task, cfg, account):
+        if not cfg.get('memory_enabled') or not account.get('user_id') or not account.get('corp_id'):
+            return {}
+        profile=account['corp_id']+':'+account['user_id']
+        if task.get('profile')!=profile:
+            return {}
+        return self.memory.context(dict(task,profile=profile))
+
     def memory_view(self):
         try:profile=self.knowledge_profile()
         except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):profile=''
@@ -305,7 +317,7 @@ class Service:
         finally:
             self.reply_check_lock.release()
 
-    def receive(self, msg, profile, own_id):
+    def receive(self, msg, profile, own_id, *, contact=''):
         sender_id = msg.get('sender_id')
         if not own_id or not sender_id:
             raise ValueError('无法核对消息发送人，未建立回复任务')
@@ -315,7 +327,9 @@ class Service:
             return
         if self.listen_enabled and self.bot_filter.is_bot(dict(msg, profile=profile)):
             return
-        task = self.store.ingest(dict(msg, profile=profile))
+        rules=self.config.get()['action_rules']
+        inbound=dict(incoming_sender=sender_id,subscription_contact=contact,incoming_revision=rule_fingerprint(rules))
+        task = self.store.ingest(dict(msg, profile=profile),inbound=inbound)
         if is_acknowledgement(msg['text']):
             if task['status'] in ACTIVE:
                 try:
@@ -422,6 +436,16 @@ class Service:
                     self.store.dismiss(task['id'], task['version'])
                     continue
                 cfg = self.config.get()
+                rules=cfg['action_rules']
+                revision=rule_fingerprint(rules)
+                incoming=task['snapshot']
+                fresh=(task['version']==1 and task['source']=='live' and incoming.get('incoming_sender')
+                       and incoming.get('incoming_revision')==revision and auto_reply.monitored(cfg,task))
+                previous=None
+                if fresh and any(r['continuous'] and auto_reply.permits(r,task) and
+                                 (not r['keywords'] or not all(k.casefold() in task['text'].casefold() for k in r['keywords'])) for r in rules):
+                    previous=auto_reply.previous_turn(self.store,task,rules,revision)
+                    if previous:task['previous_turn']=previous
                 decision=self.rule_planner(task,cfg['action_rules'],cfg['projects'],self.store.context(task),model_name=cfg.get('model',''))
                 if decision['mode'] in {'auto','ignore'}:
                     try:
@@ -437,6 +461,12 @@ class Service:
                     continue
                 if decision['mode']=='auto' and task['project_id'] and task['project_id']!=decision['project_id']:
                     decision.update(mode='manual',reason='手动选择的项目与自动规则不同，保留人工确认')
+                if fresh and decision['mode']=='auto':
+                    for rule in rules:
+                        if ([rule['id']]==decision['rule_ids'] and auto_reply.permits(rule,task)
+                                and decision.get('match_evidence') and not decision.get('prepare_required')):
+                            decision.update(auto_reply=True,handoff=rule['handoff'])
+                            break
                 project_id=decision['project_id'] if decision['mode']=='auto' else task['project_id']
                 task = self.store.start_analysis(task['id'], project_id)
                 cfg['_auto_rule']=decision if decision['mode']=='auto' else None
@@ -449,10 +479,14 @@ class Service:
                         account = {}
                 memory_profile = account.get('corp_id', '')+':'+account.get('user_id', '')
                 eligible = account.get('user_id') and task['profile'] in (account.get('corp_id'), memory_profile)
-                cfg['reply_style'] = self.memory.context(dict(task, profile=memory_profile)) if cfg.get('memory_enabled') and eligible else {}
+                cfg['reply_style'] = self.reply_style(task,cfg,account)
                 cfg['chat_knowledge'] = []
                 cfg['_knowledge_lookup'] = (lambda query, complex_question=False: self.chat_knowledge.context(memory_profile,query,complex_question=complex_question)) if cfg.get('knowledge_share') and eligible else None
-                result = self.analyzer.analyze(task, cfg, self.store.context(task))
+                context=self.store.context(task)
+                if previous and previous['rule'] not in decision.get('rule_ids',[]):previous=None
+                if previous and decision.get('auto_reply'):
+                    context.append(dict(previous_turn=previous))
+                result = self.analyzer.analyze(task, cfg, context)
                 if result is None:
                     self.store.needs_project(task['id'])
                     continue
@@ -470,11 +504,19 @@ class Service:
                     if decision.get('trial'):
                         project_id=decision['project_id']
                         plan['workflow']=decision
+                if (decision.get('auto_reply') and decision['mode']=='auto' and plan.get('missing')
+                        and decision.get('capability')=='context' and not previous):
+                    decision['clarify_only']=True
+                    plan.update(original_missing=plan['missing'],missing=[],goal='只向提问者追问必要的非敏感信息')
                 decision['auto_pending']=decision['mode']=='auto' and bool(plan.get('goal')) and not plan.get('missing')
                 if decision['mode']=='auto' and decision.get('capability')=='external':
                     decision.update(auto_pending=False,mode='manual',reason='业务工具尚未接入，需人工处理')
                 if decision['mode']=='auto' and not decision['auto_pending']:
                     decision.update(mode='manual',reason='规则命中，但处理目标不完整，需人工确认')
+                if decision.get('auto_reply') and decision['mode']=='auto':
+                    snapshot.update(incoming_sender=incoming['incoming_sender'],subscription_contact=incoming.get('subscription_contact',''),previous_turn=previous)
+                else:
+                    decision.pop('auto_reply',None)
                 snapshot['rule_decision']=decision
                 self.store.update(task['id'], {'analyzing'}, {'project_id': project_id})
                 self.store.finish_analysis(task['id'], answer, snapshot)
@@ -495,6 +537,8 @@ class Service:
             old=previous.get(rule['id'])
             if rule['enabled'] and (rule!=old or not rule['account']):
                 if account is None:account=self.knowledge_profile(fresh=True)
+                if old and old.get('account')!=account and rule.get('progress_recipients'):
+                    raise ValueError('账号变更，请移除旧账号的进度汇总授权后重新配置')
                 rule['account']=account
         return cfg
 
@@ -534,7 +578,7 @@ class Service:
             cfg=self.config.get()
             decision=task['snapshot'].get('rule_decision') or {}
             if automatic:
-                current=revalidate(task,cfg['action_rules'],cfg['projects'],decision)
+                current=revalidate(dict(task,previous_turn=task['snapshot'].get('previous_turn')),cfg['action_rules'],cfg['projects'],decision)
                 if not decision.get('auto_pending') or current['mode']!='auto' or current['revision']!=decision.get('revision') or current['project_id']!=project_id:
                     raise Conflict('自动规则已变化')
             plan=dict(task['analysis'].get('action_plan') or {})
@@ -575,19 +619,33 @@ class Service:
             def execute():
                 try:
                     active,source=task,project
-                    if not automatic and task['source']=='live' and (followup or task.get('discussion')):
+                    if not automatic and task['source'] in ('sample','live') and (followup or task.get('discussion')):
                         active,source=runner.replan(task,project,cfg['projects'],cfg['action_rules'],cfg.get('model',''))
                         if active is not task:
                             latest_cfg=self.config.get()
                             if any(latest_cfg.get(k)!=cfg.get(k) for k in ('projects','action_rules','browser_pages','profile')):
                                 raise ValueError('配置已变化，请重新分析')
-                    result=runner.run(active,source,cfg.get('model',''))
+                    # Refresh on every turn. Keep style samples out of the persisted task and rule plan.
+                    if cfg['memory_enabled'] and task.get('profile'):
+                        try:
+                            current_account=account if task['source']=='live' else self.account_cache.get(cfg['profile'],fresh=True)
+                        except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):
+                            current_account={}
+                        runner.reply_style=self.reply_style(active,self.config.get(),current_account)
+                    if automatic and decision.get('clarify_only'):
+                        result=auto_reply.clarify(active,cfg.get('model',''))
+                    else:
+                        result=runner.run(active,source,cfg.get('model',''))
                     if active is not task:
                         result['selected_operations']=active['analysis']['action_plan']['workflow']['operations']
                     if hasattr(runner,'trace'):
                         runner.record('分析完成，仍需补充' if result.get('blocked') else '分析完成')
                         result['trace']=runner.trace()
-                    self.store.finish_action(task_id,task['version'],result)
+                    if automatic and decision.get('auto_reply'):
+                        if hasattr(runner,'record'):runner.record('正在核验自动回复内容与会话')
+                        self.automatic_reply(dict(task,action=result,draft=result.get('reply','')),cfg)
+                    else:
+                        self.store.finish_action(task_id,task['version'],result)
                 except Conflict:pass
                 except Exception as exc:
                     reason=str(exc) if isinstance(exc,(ValueError,RuntimeError)) else '源码、模型或补丁校验失败'
@@ -626,8 +684,61 @@ class Service:
             if job:job[0].cancel()
             return result
 
+    def automatic_reply(self, task, cfg):
+        decision=task['snapshot']['rule_decision']
+        def hold(reason):
+            prefix='已转人工：' if decision['handoff'] else '自动回复已停止：'
+            self.store.finish_action(task['id'],task['version'],task['action'],error=prefix+reason)
+
+        result=task['action']
+        if (task['source']!='live' or type(result.get('blocked')) is not bool or result.get('failed') or
+                result.get('allow_patch') or result.get('fallback_reply') or
+                result.get('patch') or result.get('preparation_only') or
+                task['analysis']['action_plan'].get('allow_patch') or not task['draft'].strip()):
+            return hold('结果不完整或需要审阅，未发送')
+        try:
+            if decision.get('clarify_only'):
+                if not result.get('clarification') or not task['draft'].strip().endswith(('？','?')):
+                    return hold('未形成可发送的澄清问题')
+            elif decision.get('live_query') and not auto_reply.successful_queries(result) and not task['draft'].strip().endswith(('？','?')):
+                return hold('实时问题缺少成功的只读查询记录，未发送')
+            elif (result.get('blocked') or result.get('uncertainties')) and result.get('findings') and not task['draft'].strip().endswith(('？','?')):
+                reply=auto_reply.concise_reply(task,cfg['model'])
+                if not reply:
+                    return hold('未形成可独立核实的部分回复，未发送')
+                task=dict(task,draft=reply,action=dict(result,reply=reply))
+            scoped=auto_reply.progress_scope(task,cfg['action_rules'],decision['rule_ids'])
+            kind=auto_reply.safe_answer(dict(task,progress_scope=scoped),cfg['model'])
+            if not kind:
+                return hold('回复内容未通过独立核查，未发送')
+            sender=task['snapshot']['incoming_sender']
+            own=own_open_id(task['profile'],task['profile'].rsplit(':',1)[-1])
+            link=self.conversation_cache.get(task,fresh=True)
+            cid=parse_qs(urlsplit(link['url']).query).get('openConversationId',[''])[0]
+            if not auto_reply.check_latest(task,recent_reply_messages(task),own,cid):
+                return hold('无法确认原消息仍是最新且未回复，未发送')
+            if self.knowledge_profile(fresh=True)!=task['profile']:
+                return hold('登录账号已变化，未发送')
+            with self.config.lock:
+                current=self.config.get()
+                rules=current['action_rules']
+                if current!=cfg or self.stop_event.is_set():
+                    return hold('配置有变或服务正在退出，未发送')
+                rule=next(r for r in rules if [r['id']]==decision['rule_ids'])
+                if not auto_reply.permits(rule,task) or not auto_reply.monitored(current,task):
+                    return hold('规则已不适用，未发送')
+                revalidate(dict(task,previous_turn=task['snapshot'].get('previous_turn')),rules,current['projects'],decision)
+                audit=dict(rule=rule['id'],sender=sender,revision=decision['revision'],kind=kind,send_uuid=task['send_uuid'])
+                claimed=self.store.claim_automatic_reply(task,audit)
+        except Exception:
+            return hold('无法核验账号、会话或草稿，未发送')
+        self.deliver(claimed)
+
     def approve(self, task_id, version, confirmed):
-        task = self.store.claim_send(task_id, version, confirmed)
+        return self.deliver(self.store.claim_send(task_id, version, confirmed))
+
+    def deliver(self, task):
+        task_id=task['id']
         try:
             receipt = self.sender(task)
         except Exception:
@@ -646,9 +757,13 @@ class Service:
         phases = {'queued': '发现待处理消息', 'analyzing': '处理中', 'review': '待确认',
                   'needs_project': '需要介入', 'failed': '需要介入', 'send_unknown': '需要介入', 'action_ready':'待开始处理', 'action_running':'正在处理待办', 'action_done':'处理结果待查看', 'action_blocked':'需要补充', 'action_failed':'处理未完成'}
         tasks = [t for t in self.store.latest_live_conversations() if t['status'] in phases]
-        result['total'] = len(tasks)
         for task in tasks:
             status = task['status']
+            phase=phases[status]
+            policy=task['snapshot'].get('rule_decision',{})
+            if policy.get('auto_reply') and status in ('action_failed','action_blocked','action_done'):
+                if not policy.get('handoff',True):continue
+                if task['error']:phase='需人工处理'
             detail = {'queued': task['text'], 'analyzing': '正在匹配项目、分析问题与相关代码…',
                       'review': task['draft'], 'needs_project': '请选择项目后继续分析',
                       'failed': '分析失败，点击查看详情并重试',
@@ -660,9 +775,10 @@ class Service:
                       'action_failed':'处理未完成，点击查看并重试' }[status]
             detail = ' '.join(detail.split())
             result['items'].append(dict(id=task['id'], version=task['version'], sender=task['sender'],
-                                       kind=task['kind'], phase=phases[status], status=status,
+                                       kind=task['kind'], phase=phase, status=status,
                                        text=task['text'], target=task['target'], profile=task['profile'],
                                        detail=detail[:120]+('…' if len(detail)>120 else '')))
+        result['total']=len(result['items'])
         return result
 
     def status(self):

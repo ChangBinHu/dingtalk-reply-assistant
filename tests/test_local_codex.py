@@ -52,3 +52,18 @@ class LocalCodexTests(unittest.TestCase):
      snapshot=tomllib.loads((Path(prepare(temp)['CODEX_HOME'])/'config.toml').read_text())
      self.assertEqual(snapshot.get('model'),'desktop-only' if provider=='custom' else None)
     self.assertEqual(cfg.read_text(),original)
+
+ def test_skill_reader_rejects_non_catalog_paths_disabled_and_sensitive_content(self):
+  from assistant_app.readonly_mcp import skill_files,skill_text
+  from assistant_app.auto_reply import successful_queries
+  with tempfile.TemporaryDirectory() as tmp:
+   root=Path(tmp)
+   for name,body in [('demo','示例步骤'),('bad','password=hidden'),('off','disabled')]:
+    path=root/'skills'/name/'SKILL.md'
+    path.parent.mkdir(parents=True)
+    path.write_text(body)
+   files=skill_files(root,dict(skills=dict(config=[dict(path=str(path),enabled=False)])))
+   self.assertEqual(skill_text(files,'read_user_skill',dict(skill='demo'))['instructions'],'示例步骤')
+   for key in ['bad','off','../demo',str(path)]:
+    with self.assertRaises(ValueError):skill_text(files,'read_user_skill',dict(skill=key))
+   self.assertFalse(successful_queries(dict(tool_calls=[dict(server='ding_user_skills',tool='read_user_skill',success=True)])))

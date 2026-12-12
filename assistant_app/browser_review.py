@@ -177,7 +177,12 @@ def review(url=None,cancelled=lambda:False):
                 check_page(session.call('browser_tabs',{'action':'new','url':url}),url)
                 time.sleep(1.5)
                 if cancelled():raise BrowserError('浏览器核查已取消')
-                return extract(session.call('browser_snapshot',{}),url)
+                try:
+                    snapshot=session.call('browser_snapshot',{})
+                except BrowserError as exc:
+                    if cancelled() or '超时' not in str(exc):raise
+                    snapshot=session.call('browser_snapshot',{})
+                return extract(snapshot,url)
     except (OSError,KeyError,TypeError,json.JSONDecodeError):
         raise BrowserError('无法读取 Playwright MCP 响应，请检查安装和连接') from None
     finally:

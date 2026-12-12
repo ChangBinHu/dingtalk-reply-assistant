@@ -52,3 +52,9 @@
   .discussion-progress::before,.thinking-label,.discussion .run-result{animation:none}
   .thinking-label{background:none;color:inherit}
 }
+
+.rule-replies{display:flex;flex-wrap:wrap;gap:12px 28px;padding:14px 16px;background:#f6faf9;border:1px solid #dbeae6;border-radius:10px}
+.rule-replies[hidden]{display:none}
+.rule-replies label.check{margin:0;cursor:pointer}
+.rule-replies label:has(:disabled){opacity:.55;cursor:default}
+.rule-replies small{flex-basis:100%;line-height:1.65}

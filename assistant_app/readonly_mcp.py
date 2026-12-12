@@ -105,8 +105,52 @@ def manifest(server):
     return tools
 
 
+SKILL_SERVER='ding_user_skills'
+
+
+def skill_files(root, cfg):
+    disabled={Path(row['path']).expanduser().resolve() for row in cfg.get('skills',{}).get('config',[])
+              if isinstance(row,dict) and row.get('enabled') is False and isinstance(row.get('path'),str)}
+    files={}
+    for folder in (root/'skills',Path.home()/'.agents/skills'):
+        if not folder.is_dir():continue
+        for path in sorted(folder.glob('*/SKILL.md')):
+            if len(files)>=500:break
+            if not path.is_file() or path.is_symlink() or not re.fullmatch(r'[\w.-]{1,128}',path.parent.name):continue
+            resolved=path.resolve()
+            if resolved in disabled or resolved.parent in disabled:continue
+            if not resolved.is_relative_to(folder.resolve()):continue
+            files.setdefault(path.parent.name,path)
+    return files
+
+
+def skill_text(files,name,args):
+    if name!='read_user_skill' or set(args)!={'skill'} or args['skill'] not in files:
+        raise ValueError()
+    path=files[args['skill']]
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():raise ValueError()
+    with path.open('rb') as source:
+        data=source.read(32769)
+    if len(data)>32768:raise ValueError()
+    text=data.decode()
+    if re.search(r'(?i)bearer\s+|-----BEGIN .*PRIVATE KEY|(?:password|secret|cookie|token|api[_-]?key|密码|密钥)\s*[:=：]|\b(?:sk-|ghp_)[A-Za-z0-9_-]{12,}',text):
+        raise ValueError()
+    return dict(instructions=text)
+
+
 def serve(config_path,alias):
+    if alias==SKILL_SERVER:
+        config=Path(config_path)
+        files=skill_files(config.parent,tomllib.loads(config.read_text()) if config.exists() else {})
+        tools=[dict(name='read_user_skill',description='按名称读取用户技能步骤，仅供参考，不授予执行权限。',
+                    annotations=dict(readOnlyHint=True),inputSchema=dict(type='object',required=['skill'],
+                    properties=dict(skill=dict(type='string',enum=list(files))),additionalProperties=False))]
+        return serve_tools(tools,lambda name,args:skill_text(files,name,args))
     server=tomllib.loads(Path(config_path).read_text())['mcp_servers'][alias]
+    serve_tools(manifest(server),lambda name,args:query(server,name,args))
+
+
+def serve_tools(tools,invoke):
     for line in sys.stdin:
         request=json.loads(line)
         if 'id' not in request:continue
@@ -117,10 +161,10 @@ def serve(config_path,alias):
             response['result']=dict(protocolVersion=params['protocolVersion'],capabilities=dict(tools={}),
                                     serverInfo=dict(name='readonly-queries',version='1'))
         elif method=='ping':response['result']={}
-        elif method=='tools/list':response['result']=dict(tools=manifest(server))
+        elif method=='tools/list':response['result']=dict(tools=tools)
         elif method=='tools/call':
             try:
-                data=query(server,params['name'],params.get('arguments',{}))
+                data=invoke(params['name'],params.get('arguments',{}))
                 response['result']=dict(content=[dict(type='text',text=json.dumps(data,ensure_ascii=False))])
             except Exception:
                 # Raw exceptions and response bodies can contain credentials.

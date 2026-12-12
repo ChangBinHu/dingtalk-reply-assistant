@@ -54,16 +54,16 @@ class Store:
             item[key] = json.loads(item[key])
         return item
 
-    def ingest(self, msg):
+    def ingest(self, msg, *, inbound=None):
         now = time.time()
         key = msg.get('profile', '') + ':' + msg['key']
         with self.db() as db:
             db.execute('''INSERT OR IGNORE INTO tasks
-                (id,event_key,kind,target,sender,text,source,profile,status,send_uuid,created,updated)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (id,event_key,kind,target,sender,text,source,profile,status,send_uuid,created,updated,snapshot)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (str(uuid.uuid4()), key, msg['kind'], msg['target'], msg['sender'],
                  msg['text'], msg['source'], msg.get('profile', ''), 'queued',
-                 str(uuid.uuid4()), now, now))
+                 str(uuid.uuid4()), now, now, json.dumps(inbound or {})))
             return self.unpack(db.execute('SELECT * FROM tasks WHERE event_key=?', (key,)).fetchone())
 
     def detail(self, db, task_id):
@@ -181,6 +181,30 @@ class Store:
         return self.update(task_id, {'queued', 'analyzing', 'review', 'needs_project', 'failed'},
                            {'status': 'resolved', 'error': reason}, version)
 
+    def previous_live(self, task):
+        with self.db() as db:
+            row=db.execute("""SELECT * FROM tasks WHERE source='live' AND profile=? AND kind=?
+                AND target=? AND rowid < (SELECT rowid FROM tasks WHERE id=?)
+                ORDER BY rowid DESC LIMIT 1""",
+                (task['profile'],task['kind'],task['target'],task['id'])).fetchone()
+            return self.unpack(row) if row else None
+
+    def claim_automatic_reply(self, task, audit):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            latest=db.execute("""SELECT id FROM tasks WHERE source='live' AND profile=? AND kind=?
+                AND target=? ORDER BY rowid DESC LIMIT 1""",
+                (task['profile'],task['kind'],task['target'])).fetchone()
+            if not latest or latest['id']!=task['id']:
+                raise Conflict('已有新消息，自动回复已停止')
+            snapshot=dict(task['snapshot'],automatic_delivery=audit)
+            changed=db.execute("""UPDATE tasks SET status='sending',version=version+1,updated=?,snapshot=?,action=?,draft=?
+                WHERE id=? AND version=? AND status='action_running' AND source='live' AND receipt=''""",
+                (time.time(),json.dumps(snapshot,ensure_ascii=False),json.dumps(task['action'],ensure_ascii=False),
+                 task['draft'],task['id'],task['version']))
+            if changed.rowcount!=1:raise Conflict('草稿或任务已变化')
+            return self.detail(db,task['id'])
+
     def claim_send(self, task_id, version, confirmed):
         if confirmed is not True:
             raise Conflict('必须明确确认本条回复后才能发送')
@@ -192,7 +216,9 @@ class Store:
     def sent(self, task_id, receipt):
         task = self.get(task_id)
         changes = dict(status='sent',receipt=receipt,error='')
-        if task['action'].get('blocked'):
+        audit=task['snapshot'].get('automatic_delivery',{})
+        if task['action'].get('blocked') or (audit.get('send_uuid')==task['send_uuid']
+                                             and audit.get('kind') in ('partial','clarification')):
             history = task['reply_history'] + [dict(text=task['draft'],at=time.time(),
                                                      receipt=receipt,send_uuid=task['send_uuid'])]
             changes.update(status='action_replied',draft='',send_uuid=str(uuid.uuid4()),
@@ -204,13 +230,16 @@ class Store:
                            'error': '发送结果未确认，请在钉钉核实。为避免重复，本工具不会自动重发。'})
 
     def start_action(self, task_id, version, project_id, analysis, *, followup=None):
-        return self.update(task_id, {'action_ready','action_failed','action_blocked','action_replied'},
+        allowed={'action_ready','action_failed','action_blocked','action_replied'}
+        if followup and followup.strip():
+            allowed.add('action_done')
+        return self.update(task_id, allowed,
             {'status':'action_running','project_id':project_id,'analysis':json.dumps(analysis,ensure_ascii=False),'action':'{}','draft':'','error':''}, version, followup=followup)
 
-    def finish_action(self, task_id, version, result):
+    def finish_action(self, task_id, version, result, *, error=''):
         status='action_blocked' if result.get('blocked') else 'action_done'
         return self.update(task_id, {'action_running'}, {'status':status,'action':json.dumps(result,ensure_ascii=False),
-            'draft':result.get('reply',''), 'error':''},version)
+            'draft':result.get('reply',''), 'error':error},version)
 
     def fail_action(self, task_id, version, error, trace=None):
         changes={'status':'action_failed','error':error[:1000]}

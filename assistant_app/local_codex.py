@@ -58,14 +58,7 @@ def overview():
     root,cfg=read();servers=[]
     for name,entry in cfg.get('mcp_servers',{}).items():
         if isinstance(entry,dict):servers.append(dict(name=name,enabled=entry.get('enabled',True),transport='http' if entry.get('url') else 'stdio'))
-    roots=[root/'skills',Path.home()/'.agents/skills']
-    skills=[];seen=set()
-    for directory in roots:
-        if not directory.is_dir():continue
-        for path in directory.glob('*/SKILL.md'):
-            if path.resolve() in seen:continue
-            seen.add(path.resolve());skills.append(dict(name=path.parent.name,path=str(path)))
-            if len(skills)>=500:break
+    skills=[dict(name=name,path=str(path)) for name,path in readonly_mcp.skill_files(root,cfg).items()]
     try:binary=command()
     except ValueError:binary=''
     return dict(cli_path=binary,cli_available=bool(binary),source='local_codex',home=str(root),config_path=str(root/'config.toml'),config_exists=(root/'config.toml').is_file(),servers=servers,skills=skills,
@@ -126,6 +119,10 @@ def prepare(directory):
         server['tools']={name:{**tool,'approval_mode':'prompt' if tool.get('approval_mode')=='prompt' else 'writes'} for name,tool in original.get('tools',{}).items() if isinstance(tool,dict)}
         restrict_queries(name,server,original,source)
         servers[name]=server
+    if readonly_mcp.skill_files(source,cfg):
+        args=['--readonly-mcp'] if getattr(sys,'frozen',False) else [str(Path(readonly_mcp.__file__).resolve())]
+        servers[readonly_mcp.SKILL_SERVER]=dict(command=sys.executable,args=args+[str(source/'config.toml'),readonly_mcp.SKILL_SERVER],
+            enabled_tools=['read_user_skill'],default_tools_approval_mode='writes')
     selected['mcp_servers']=servers
     selected.update(approval_policy='never',approvals_reviewer='user',sandbox_mode='read-only',notify=[],web_search='disabled')
     # User skills remain in place; only a temporary link is created, never modified.
@@ -138,3 +135,15 @@ def prepare(directory):
     for entry in ('/opt/homebrew/bin','/usr/local/bin',str(Path.home()/'.local/bin')):
         if entry not in paths:paths.append(entry)
     return dict(os.environ,CODEX_HOME=str(target),PATH=os.pathsep.join(paths))
+
+
+def routing_catalog():
+    """Names are discovery hints, never credentials or a grant to execute."""
+    try:
+        data=overview()
+        if data['cli_available']:
+            return dict(mcp=[s['name'][:128] for s in data['servers'] if s['enabled']][:128],
+                        skills=[s['name'][:128] for s in data['skills']][:500])
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return dict(mcp=[],skills=[])
