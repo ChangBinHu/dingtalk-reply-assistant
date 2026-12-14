@@ -33,7 +33,7 @@ class PreparationTests(unittest.TestCase):
     service.account_cache.get=lambda *a,**k:dict(corp_id='corp',user_id='me')
     service.rule_planner=lambda task,rules,projects,*a,**k:semantic_decide(task,rules,projects,model=Model(rows))
     try:
-     with patch('assistant_app.service.ActionRunner',lambda:ActionRunner(ResultModel())):
+     with patch('assistant_app.service.Codex.complete',return_value={'neutral':True}),patch('assistant_app.service.ActionRunner',lambda:ActionRunner(ResultModel())):
       task=service.store.ingest(message());service.worker=threading.Thread(target=service.work,daemon=True);service.worker.start()
       end=time.monotonic()+5
       while time.monotonic()<end:

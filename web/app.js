@@ -746,7 +746,7 @@ $('capability-refresh').onclick=action(async()=>{await loadCapabilities();toast(
 
 const sopFields = [
   ['name','流程名称',60,1],['scene','适用场景',300,2],['prerequisites','前置条件与工具',400,2],
-  ['steps','处理步骤',1600,6],['exceptions','异常处理',600,3],
+  ['entrances','业务入口（选填，每行一个通用 HTTPS 页面，保存前请核对）',2003,2],['steps','处理步骤',1600,6],['exceptions','异常处理',600,3],
   ['completion','完成标准',400,2],['reply','回复方式',300,2]
 ];
 function sopDialog(title) {
@@ -772,12 +772,12 @@ function sopEditor(ui,profile,doc,original,done) {
   if(original) {
     const compare=el('details');
     compare.append(el('summary','','查看已保存版本 · '+original.doc.name));
-    for(const [k,label] of sopFields)compare.append(el('strong','',label),el('pre','',original.doc[k]));
+    for(const [k,label] of sopFields)compare.append(el('strong','',label),el('pre','',original.doc[k]||'—'));
     form.append(compare);
   }
   for(const [key,label,limit,rows] of sopFields) {
     const field=el('label','',label), input=el(rows===1?'input':'textarea');
-    input.name=key; input.maxLength=limit; input.required=true; input.value=doc[key];input.rows=rows;
+    input.name=key; input.maxLength=limit; input.required=key!=='entrances'; input.value=doc[key]||'';input.rows=rows;
     field.append(input);form.append(field);
   }
   const save=el('button','primary',original?'确认更新 SOP':'确认保存 SOP');

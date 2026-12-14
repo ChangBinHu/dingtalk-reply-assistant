@@ -11,7 +11,7 @@ from .memory import Memory, classify_reply
 from .dingtalk import own_open_id, recent_reply_messages
 
 from .analysis import Analyzer, Codex, MAX_CODEX_CALLS
-from . import auto_reply, sop
+from . import auto_reply, sop, business_evidence
 from .action_tasks import ActionRunner
 from .action_rules import trial_decision, decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
 import json
@@ -569,6 +569,9 @@ class Service:
             if cfg.get('_action_rule') or cfg.get('_auto_rule'):project_id=decision.get('project_id','')
             if rule_fingerprint(self.config.get()['action_rules'])!=decision['revision']:
                 decision.update(mode='manual',reason='分析期间规则已变化，保留人工确认')
+            if answer.get('reply') and business_evidence.CLAIM.search(answer['reply']):
+                checked=business_evidence.guard(task,answer,[],Codex(cfg.get('model','')))
+                answer.update(reply=checked['reply'],uncertainties=checked.get('uncertainties',[]))
             plan=answer.get('action_plan') or {}
             if plan and (decision.get('no_rule_match') or decision.get('prepare_required')) and rule_fingerprint(self.config.get()['action_rules'])==decision['revision']:
                 decision=plan_default_action(task,decision,plan,cfg['projects'],snapshot.get('conversation_context',{}),model_name=cfg.get('model',''))
@@ -721,8 +724,10 @@ class Service:
                         except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):
                             current_account={}
                         runner.reply_style=self.reply_style(active,self.config.get(),current_account)
+                    observations=[]
                     if automatic and decision.get('clarify_only'):
                         result=auto_reply.clarify(active,cfg.get('model',''))
+                        result=business_evidence.guard(active,result,[],Codex(cfg.get('model','')))
                     else:
                         reference = None
                         scope = profile if task['source']=='live' else ''
@@ -732,12 +737,25 @@ class Service:
                             except ValueError:
                                 pass
                         if scope and task['profile']==scope:
-                            query = task['text']+' '+plan.get('title','')+' '+(followup or '')
-                            matches = self.sops.match(scope,query)
-                            if len(matches)==1:
-                                reference = matches[0]
+                            turns=[e['text'] for e in task.get('discussion',[]) if e['role']=='user']
+                            query='\n'.join([task['text'],plan.get('title',''),*turns[-3:]])
+                            selector=Codex(cfg.get('model',''))
+                            runner.active=selector
+                            reference=self.sops.select(scope,query,selector)
+                            if getattr(runner,'cancelled',False):
+                                raise RuntimeError('处理已取消')
+                            if reference and task['source']=='live' and runner.browser_pages and capability=='context':
+                                hints=reference['doc'].get('entrances','').splitlines()
+                                if hints:
+                                    runner.related_page=lambda:self.related_page(task,cfg,hints)
                         request = dict(active,sop_reference=reference['doc']) if reference else active
                         result=runner.run(request,source,cfg.get('model',''))
+                        observations=getattr(runner,'observations',[])
+                        verifier=Codex(cfg.get('model',''))
+                        runner.active=verifier
+                        result=business_evidence.guard(request,result,observations,verifier)
+                        if getattr(runner,'cancelled',False):
+                            raise RuntimeError('处理已取消')
                         if reference:
                             result['sop_name']=reference['doc']['name']
                     if active is not task:
@@ -747,7 +765,7 @@ class Service:
                         result['trace']=runner.trace()
                     if automatic and decision.get('auto_reply'):
                         if hasattr(runner,'record'):runner.record('正在核验自动回复内容与会话')
-                        self.automatic_reply(dict(task,action=result,draft=result.get('reply','')),cfg)
+                        self.automatic_reply(dict(task,action=result,draft=result.get('reply','')),cfg,observations)
                     else:
                         self.store.finish_action(task_id,task['version'],result)
                 except Conflict:pass
@@ -791,16 +809,21 @@ class Service:
             if job:job[0].cancel()
             return result
 
-    def related_page(self,task,cfg):
+    def related_page(self,task,cfg,hints=()):
         from .browser_review import historical_page
         current=self.config.get()
         if any(current[k]!=cfg[k] for k in ('profile','browser_pages','knowledge_share')):return None
+        if hints:
+            pages=cfg['browser_pages']
+            if len(hints)==1 and (hints[0] in pages or (pages==['*'] and hints[0] in self.store.verified_pages(task['profile']))):
+                return hints[0]
+            return None
         rows=[r['text'] for r in self.store.context(task)]
         if cfg.get('knowledge_share'):
             rows.extend(self.chat_knowledge.page_sources(task['profile']))
         return historical_page(task['text'],rows,cfg['browser_pages'],self.store.verified_pages(task['profile']))
 
-    def automatic_reply(self, task, cfg):
+    def automatic_reply(self, task, cfg, observations=()):
         decision=task['snapshot']['rule_decision']
         def hold(reason):
             prefix='已转人工：' if decision['handoff'] else '自动回复已停止：'
@@ -824,6 +847,8 @@ class Service:
                 if not reply:
                     return hold('没有需要向对方追问的必要条件，业务操作待确认')
                 task=dict(task,draft=reply,business_question=True,action=dict(result,reply=reply,clarification=True))
+            elif result.get('unverified_status'):
+                return hold('业务结论缺少本轮证据，未发送')
             elif decision.get('clarify_only'):
                 if not result.get('clarification') or not task['draft'].strip().endswith(('？','?')):
                     return hold('未形成可发送的澄清问题')
@@ -833,6 +858,9 @@ class Service:
                 reply=auto_reply.concise_reply(task,cfg['model'])
                 if not reply:
                     return hold('未形成可独立核实的部分回复，未发送')
+                if business_evidence.CLAIM.search(reply) and not business_evidence.verified(
+                        task['text'],reply,observations,Codex(cfg['model'])):
+                    return hold('部分答复的业务结论缺少直接证据，未发送')
                 task=dict(task,draft=reply,action=dict(result,reply=reply))
             scoped=auto_reply.progress_scope(task,cfg['action_rules'],decision['rule_ids'])
             kind=auto_reply.safe_answer(dict(task,progress_scope=scoped),cfg['model'])

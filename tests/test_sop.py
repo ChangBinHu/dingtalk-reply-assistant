@@ -58,7 +58,9 @@ class SOPTests(unittest.TestCase):
             plan = dict(goal='检查申请',title='服务配置审批',workflow=dict(
                 capability='context',instructions='只读检查',completion='给出结果'))
             t = s.store.finish_analysis(t['id'],dict(action_plan=plan),{})
-            with patch('assistant_app.service.ActionRunner.run',return_value=dict(summary='完成核查')) as run:
+            with patch('assistant_app.service.Codex.complete',return_value=dict(
+                    selection=1,confidence='high',evidence='服务配置审批')), patch(
+                    'assistant_app.service.ActionRunner.run',return_value=dict(summary='完成核查')) as run:
                 s.start_action(t['id'],t['version'],'')
                 for _,thread in list(s.action_jobs.values()):
                     thread.join(5)
@@ -77,3 +79,62 @@ class SOPTests(unittest.TestCase):
                 self.assertEqual(len(s.sops.list('corp:me')),1)
                 s.account_cache.get.return_value=dict(corp_id='corp',user_id='other')
                 with self.assertRaises(Conflict):s.sop_request('preview',payload)
+
+    def test_semantic_selection(self):
+        with tempfile.TemporaryDirectory() as d:
+            lib=Library(Store(Path(d)/'tasks.db'))
+            item=lib.save('a',dict(DOC,name='后台服务配置审核与结果反馈'))
+            model=Mock()
+            model.complete.return_value=dict(selection=1,confidence='high',evidence='帮忙批一下')
+            self.assertEqual(lib.select('a','这个设置帮忙批一下',model),item)
+            for answer in [dict(selection=1,confidence='uncertain',evidence='设置'),
+                           dict(selection=1,confidence='high',evidence='不存在'),{},None]:
+                model.complete.return_value=answer
+                self.assertIsNone(lib.select('a','设置是否生效',model))
+            model.complete.side_effect=RuntimeError('offline')
+            self.assertIsNone(lib.select('a',DOC['name'],model))
+
+    def test_entrypoints(self):
+        url='https://console.example.org/ui/#/orders/review'
+        model=Mock()
+        model.complete.return_value=DOC
+        task=dict(text='检查申请',analysis={},discussion=[dict(role='user',text=url+' 这是审核地址'),
+            dict(role='user',text='https://console.example.org/detail/123 https://console.example.org/login?token=abc')])
+        doc=summarize(task,model)
+        self.assertEqual(doc['entrances'],url)
+        self.assertEqual(summarize(dict(task,discussion=[]),model,doc)['entrances'],url)
+        from assistant_app.sop import validate
+        for bad in ['https://x.org/a?token=x','https://u:p@x.org/list','https://x.org/detail/123','https://x.org/approve/submit']:
+            with self.assertRaises(ValueError):validate(dict(DOC,entrances=bad))
+
+    def test_conclusion_support(self):
+        from assistant_app.business_evidence import verified
+        model=Mock()
+        model.complete.return_value=dict(supported=True,quotes=['审批状态：已通过'])
+        for statement in ['审批通过','这个还没审批','已经上线','退款失败','配置尚未生效']:
+            self.assertFalse(verified('检查',statement,[],model))
+        self.assertFalse(verified('检查审批','审批通过',['发布状态：已发布'],model))
+        self.assertTrue(verified('检查审批','审批通过',['审批状态：已通过'],model))
+        model.complete.return_value=dict(supported=False,quotes=[])
+        self.assertFalse(verified('检查审批','尚未审批',['状态未知'],model))
+
+    def test_guard_preserves_question_but_not_assumption(self):
+        from assistant_app.business_evidence import guard
+        t=dict(text='确认进度',sop_reference=DOC)
+        model=Mock()
+        r=guard(t,dict(reply='还没审批。方便提供申请编号吗？'),[],model)
+        self.assertTrue(r['unverified_status'])
+        self.assertNotIn('还没审批',r['reply'])
+        self.assertIn('申请编号',r['reply'])
+        model.complete.return_value={'neutral':True}
+        self.assertEqual(guard(t,dict(reply='当前状态还需确认。'),[],model)['reply'],'当前状态还需确认。')
+
+    def test_observations_are_ephemeral(self):
+        import json
+        from assistant_app.analysis import collect_tool_events
+        calls,observations=[],[]
+        event=dict(type='item.completed',item=dict(type='mcp_tool_call',status='completed',
+            result=dict(content=[dict(type='text',text='真实回执')]),tool='lookup',server='erp'))
+        collect_tool_events([json.dumps(event)],calls,observations=observations)
+        self.assertEqual(observations,['真实回执'])
+        self.assertNotIn('真实回执',str(calls))

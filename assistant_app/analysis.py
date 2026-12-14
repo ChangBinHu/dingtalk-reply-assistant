@@ -233,7 +233,7 @@ def codex_failure(message, code=None):
     return RuntimeError('Codex 未返回分析结果'+(f'（退出码 {code}）' if code else '')+'，未识别到具体原因')
 
 
-def collect_tool_events(stream, calls, failures=None, tool_started=None, on_progress=None):
+def collect_tool_events(stream, calls, failures=None, tool_started=None, on_progress=None, observations=None):
     starts = {}
     for line in stream:
         try:
@@ -259,6 +259,12 @@ def collect_tool_events(stream, calls, failures=None, tool_started=None, on_prog
             calls.append(dict(server=str(item.get('server',''))[:128], tool=str(item.get('tool',''))[:128],
                 success=item.get('status') == 'completed' and not item.get('error') and not (item.get('result') or {}).get('isError'),
                 elapsed_ms=round((now-start)*1000) if start is not None else None))
+            if observations is not None and calls[-1]['success'] and len(observations)<4:
+                result=item.get('result') or {}
+                blocks=result.get('content') or []
+                text='\n'.join(b['text'][:8000] for b in blocks if isinstance(b,dict)
+                               and b.get('type')=='text' and isinstance(b.get('text'),str))[:8000]
+                if text:observations.append(text)
             if on_progress:
                 call=calls[-1]
                 status='调用完成' if call['success'] else '调用未成功'
@@ -379,6 +385,7 @@ class Codex:
                 args.extend(['--image',str(image)])
             args.append('-')
             self.tool_calls = []
+            self.observations = []
             proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True, start_new_session=True, env=environment)
             self.process = proc
@@ -386,7 +393,7 @@ class Codex:
             reader = None
             if getattr(proc, 'stdout', None):
                 stream, proc.stdout = proc.stdout, None
-                reader = threading.Thread(target=collect_tool_events, args=(stream,self.tool_calls,failures,self.tool_started,self.on_progress), daemon=True)
+                reader = threading.Thread(target=collect_tool_events, args=(stream,self.tool_calls,failures,self.tool_started,self.on_progress,self.observations), daemon=True)
                 reader.start()
             if self.cancelled.is_set():
                 self.cancel()
