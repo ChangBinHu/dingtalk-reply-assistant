@@ -151,6 +151,11 @@ class ChatKnowledge:
                 AND instr(lower(body),lower(?))>0 ORDER BY timestamp DESC,created DESC LIMIT ? OFFSET ?''',
                 (profile,query[:200],min(100,max(1,limit)),max(0,offset)))]
 
+    def page_sources(self, profile):
+        with self.db() as db:
+            return [r['body'] for r in db.execute('''SELECT body FROM entries WHERE profile=?
+                    AND deleted=0 AND instr(body,'https://')>0 ORDER BY timestamp DESC LIMIT 1000''',(profile,))]
+
     def context(self, profile, query, complex_question=False):
         from .knowledge_retrieval import combined
         return combined(self, profile, query, complex_question=complex_question)

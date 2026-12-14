@@ -11,7 +11,7 @@ from .memory import Memory, classify_reply
 from .dingtalk import own_open_id, recent_reply_messages
 
 from .analysis import Analyzer, Codex, MAX_CODEX_CALLS
-from . import auto_reply
+from . import auto_reply, sop
 from .action_tasks import ActionRunner
 from .action_rules import trial_decision, decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
 import json
@@ -47,6 +47,7 @@ class Service:
         state_dir.chmod(0o700)
         self.config = Config(state_dir/'config.json')
         self.store = Store(state_dir/'tasks.db')
+        self.sops = sop.Library(self.store)
         self.memory = Memory(state_dir/'memory.db')
         self.style_summary = StyleSummary(self.memory)
         self.style_history = StyleHistory(self.memory)
@@ -384,6 +385,38 @@ class Service:
             raise ValueError('请先登录钉钉并核验账号')
         return account['corp_id']+':'+account['user_id']
 
+    def sop_request(self, operation, data):
+        profile = self.knowledge_profile(fresh=True)
+        if operation=='list':
+            return dict(profile=profile,items=self.sops.list(profile))
+        key,version = data.get('id',''),data.get('version',0)
+        if not isinstance(key,str) or type(version) is not int:
+            raise ValueError('SOP 编号或版本无效')
+        if operation=='preview':
+            task = self.store.get(data['task'])
+            if (task['profile']!=profile or task['version']!=data.get('taskVersion')
+                    or task['status'] not in {'action_done','action_blocked','action_replied','sent','resolved'}
+                    or not task.get('action',{}).get('summary')):
+                raise Conflict('请刷新后选择当前账号已有处理结果的待办')
+            old = None
+            if key:
+                old = next((r['doc'] for r in self.sops.list(profile)
+                            if r['id']==key and r['version']==version),None)
+                if old is None:
+                    raise Conflict('原 SOP 已变化，请重新预览')
+            doc = sop.summarize(task,Codex(self.config.get()['model']),old)
+            if profile!=self.knowledge_profile(fresh=True) or self.store.get(task['id'])['version']!=task['version']:
+                raise Conflict('账号或讨论已变化，请重新总结')
+            similar = self.sops.match(profile,doc['name']+' '+doc['scene'])
+            return dict(profile=profile,doc=doc,similar=similar[:5])
+        if data.get('profile')!=profile:
+            raise Conflict('账号已切换，请重新打开 SOP')
+        if operation=='save':
+            return self.sops.save(profile,data.get('doc'),key,version)
+        if operation=='delete':
+            return self.sops.delete(profile,key,version)
+        raise KeyError()
+
     def knowledge_view(self, query='', offset=0):
         profile=self.knowledge_profile()
         job=self.chat_knowledge.job(profile)
@@ -510,7 +543,7 @@ class Service:
             project_id=decision['project_id'] if decision['mode']=='auto' else task['project_id']
             task = self.store.start_analysis(task['id'], project_id)
             cfg['_auto_rule']=decision if decision['mode']=='auto' else None
-            cfg['_action_rule']=decision if decision.get('instructions') else None
+            cfg['_action_rule']=decision if decision.get('instructions') or decision.get('question_rule') else None
             account = self.identity
             if task['source'] == 'sample':
                 try:
@@ -523,8 +556,10 @@ class Service:
             cfg['chat_knowledge'] = []
             cfg['_knowledge_lookup'] = (lambda query, complex_question=False: self.chat_knowledge.context(memory_profile,query,complex_question=complex_question)) if cfg.get('knowledge_share') and eligible else None
             context=self.store.context(task)
-            if previous and previous['rule'] not in decision.get('rule_ids',[]):previous=None
-            if previous and decision.get('auto_reply'):
+            if (previous and previous['rule'] not in decision.get('rule_ids',[])
+                    and previous['rule']!=decision.get('question_rule')):
+                previous=None
+            if previous and (decision.get('auto_reply') or decision.get('question_rule')):
                 context.append(dict(previous_turn=previous))
             result = analyzer.analyze(task, cfg, context)
             if result is None:
@@ -539,6 +574,10 @@ class Service:
                 decision=plan_default_action(task,decision,plan,cfg['projects'],snapshot.get('conversation_context',{}),model_name=cfg.get('model',''))
                 if decision.get('default_action'):
                     project_id=decision['project_id'];plan['workflow']=decision
+            if fresh and decision.get('preparation_only') and decision.get('question_rule'):
+                for rule in rules:
+                    if rule['id']==decision['question_rule'] and auto_reply.permits(rule,task):
+                        decision.update(auto_reply=True,handoff=rule['handoff'])
             if plan and task['source']=='sample' and rule_fingerprint(self.config.get()['action_rules'])==decision['revision']:
                 decision=trial_decision(task,decision,plan,snapshot.get('trial_mode'),project_id,cfg['projects'])
                 if decision.get('trial'):
@@ -664,6 +703,8 @@ class Service:
             task=self.store.start_action(task_id,version,project_id,analysis,followup=followup)
             runner=ActionRunner()
             runner.browser_pages=cfg.get('browser_pages',[])
+            if task['source']=='live' and runner.browser_pages and workflow.get('preparation_only') and capability=='context':
+                runner.related_page=lambda:self.related_page(task,cfg)
             def execute():
                 try:
                     active,source=task,project
@@ -683,7 +724,22 @@ class Service:
                     if automatic and decision.get('clarify_only'):
                         result=auto_reply.clarify(active,cfg.get('model',''))
                     else:
-                        result=runner.run(active,source,cfg.get('model',''))
+                        reference = None
+                        scope = profile if task['source']=='live' else ''
+                        if task['source']=='sample' and task.get('profile'):
+                            try:
+                                scope = self.knowledge_profile(fresh=True)
+                            except ValueError:
+                                pass
+                        if scope and task['profile']==scope:
+                            query = task['text']+' '+plan.get('title','')+' '+(followup or '')
+                            matches = self.sops.match(scope,query)
+                            if len(matches)==1:
+                                reference = matches[0]
+                        request = dict(active,sop_reference=reference['doc']) if reference else active
+                        result=runner.run(request,source,cfg.get('model',''))
+                        if reference:
+                            result['sop_name']=reference['doc']['name']
                     if active is not task:
                         result['selected_operations']=active['analysis']['action_plan']['workflow']['operations']
                     if hasattr(runner,'trace'):
@@ -735,6 +791,15 @@ class Service:
             if job:job[0].cancel()
             return result
 
+    def related_page(self,task,cfg):
+        from .browser_review import historical_page
+        current=self.config.get()
+        if any(current[k]!=cfg[k] for k in ('profile','browser_pages','knowledge_share')):return None
+        rows=[r['text'] for r in self.store.context(task)]
+        if cfg.get('knowledge_share'):
+            rows.extend(self.chat_knowledge.page_sources(task['profile']))
+        return historical_page(task['text'],rows,cfg['browser_pages'],self.store.verified_pages(task['profile']))
+
     def automatic_reply(self, task, cfg):
         decision=task['snapshot']['rule_decision']
         def hold(reason):
@@ -744,11 +809,22 @@ class Service:
         result=task['action']
         if (task['source']!='live' or type(result.get('blocked')) is not bool or result.get('failed') or
                 result.get('allow_patch') or result.get('fallback_reply') or
-                result.get('patch') or result.get('preparation_only') or
+                result.get('patch') or
                 task['analysis']['action_plan'].get('allow_patch') or not task['draft'].strip()):
             return hold('结果不完整或需要审阅，未发送')
         try:
-            if decision.get('clarify_only'):
+            business=bool(result.get('preparation_only') or decision.get('preparation_only'))
+            ids=decision['rule_ids']
+            if business:
+                if not (decision.get('question_rule') and decision.get('auto_reply') and
+                        decision.get('preparation_only') and result.get('blocked')):
+                    return hold('业务操作待确认，未独立匹配追问授权')
+                ids=[decision['question_rule']]
+                reply=auto_reply.business_question(task,cfg['model'])
+                if not reply:
+                    return hold('没有需要向对方追问的必要条件，业务操作待确认')
+                task=dict(task,draft=reply,business_question=True,action=dict(result,reply=reply,clarification=True))
+            elif decision.get('clarify_only'):
                 if not result.get('clarification') or not task['draft'].strip().endswith(('？','?')):
                     return hold('未形成可发送的澄清问题')
             elif decision.get('live_query') and not auto_reply.successful_queries(result) and not task['draft'].strip().endswith(('？','?')):
@@ -775,7 +851,11 @@ class Service:
                 rules=current['action_rules']
                 if current!=cfg or self.stop_event.is_set():
                     return hold('配置有变或服务正在退出，未发送')
-                rule=next(r for r in rules if [r['id']]==decision['rule_ids'])
+                rule=next(r for r in rules if [r['id']]==ids)
+                if business:
+                    from .action_rules import candidates
+                    if kind!='clarification' or rule not in candidates(dict(task,previous_turn=task['snapshot'].get('previous_turn')),rules):
+                        return hold('未能复核追问授权')
                 if not auto_reply.permits(rule,task) or not auto_reply.monitored(current,task):
                     return hold('规则已不适用，未发送')
                 revalidate(dict(task,previous_turn=task['snapshot'].get('previous_turn')),rules,current['projects'],decision)

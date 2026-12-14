@@ -104,6 +104,20 @@ def restrict_queries(name,server,original,source=None):
                   enabled=bool(queries),enabled_tools=queries,default_tools_approval_mode='writes')
 
 
+def inference_defaults():
+    """Only copy safe inference preferences, never desktop tools or credentials."""
+    try:
+        _, cfg = read()
+    except (ValueError, OSError):
+        return '', ''
+    if cfg.get('model_provider', 'openai') != 'openai':
+        return '', ''
+    model = cfg.get('model')
+    tier = cfg.get('service_tier')
+    return (model if isinstance(model, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', model) else '',
+            tier if tier in ('priority', 'flex', 'default', 'auto') else '')
+
+
 def prepare(directory):
     source,cfg=read();target=Path(directory)/'codex-home';target.mkdir(mode=0o700)
     selected={k:cfg[k] for k in MODEL_KEYS if k in cfg}
@@ -111,6 +125,7 @@ def prepare(directory):
     # selection is passed via --model. Custom providers need their own default.
     if cfg.get('model_provider','openai')=='openai':
         selected.pop('model',None)
+        selected.pop('service_tier',None)  # Passed per attempt so fallback can remove it.
     servers={}
     for name,original in cfg.get('mcp_servers',{}).items():
         if not isinstance(original,dict):raise ValueError('本机 MCP 配置格式无效')

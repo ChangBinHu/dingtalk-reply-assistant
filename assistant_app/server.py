@@ -119,12 +119,18 @@ def make_server(service, port=8765):
                 if not isinstance(data, dict):
                     raise ValueError('请求必须是对象')
                 path = urlsplit(self.path).path
-                if path == '/api/capabilities/browser-pages':
+                if path.startswith('/api/sops/'):
+                    result = service.sop_request(path.split('/')[-1],data)
+                elif path == '/api/capabilities/browser-pages':
                     with service.config.lock:
                         result = service.config.save(dict(service.config.get(),browser_pages=data['browser_pages']))
                 elif path == '/api/capabilities/playwright':
-                    from .browser_review import review
-                    result = {'message':review()}
+                    from .browser_review import review,authorize,disconnect
+                    operation=data.get('operation','test')
+                    if operation=='remember':result=authorize()
+                    elif operation=='forget':result=disconnect()
+                    elif operation=='test':result={'message':review()}
+                    else:raise ValueError('未知的浏览器操作')
                 elif path == '/api/capabilities/chrome':
                     from .local_codex import chrome_handoff
                     result = {'url': chrome_handoff(data.get('goal'))}

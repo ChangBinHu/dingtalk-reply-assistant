@@ -142,6 +142,20 @@ class AutoReply(unittest.TestCase):
             task['action']['tool_calls']=[dict(server='any',tool='read',success=False)]
             self.assertFalse(safe_answer(task,''))
 
+    def test_disputed_operation_can_only_ask(self):
+        self.start()
+        self.result.update(blocked=True,preparation_only=True,reply='已经批准',findings='缺少申请编号',uncertainties=['缺少申请编号'])
+        self.s.rule_planner=lambda t,r,p,*a,**kw:semantic_decide(t,r,p,model=Model([
+            dict(row(match='uncertain'),question_match=True,business_write=True)]))
+        with patch('assistant_app.auto_reply.Codex.complete',side_effect=[
+                {'need':'record'},{'safe':True},{'need':'none'},{'need':'record'},{'safe':False}]):
+            first=self.inbound()
+            self.assertEqual(first['status'],'action_replied',first['error'])
+            self.assertEqual(first['snapshot']['rule_decision']['rule_ids'],[])
+            self.assertEqual(self.inbound('b')['status'],'action_blocked')
+            self.assertEqual(self.inbound('c')['status'],'action_blocked')
+        self.assertEqual(self.out,['方便发一下申请链接或编号吗？'])
+
     def test_blocked_transfers(self):
         self.result['blocked']=True
         self.start()

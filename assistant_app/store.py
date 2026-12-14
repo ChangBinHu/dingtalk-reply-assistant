@@ -137,6 +137,19 @@ class Store:
                 elif key not in blocked:
                     return task
 
+    def verified_pages(self, profile):
+        with self.db() as db:
+            rows=db.execute('''SELECT action FROM tasks WHERE profile=? AND action LIKE '%browser_snapshot%'
+                ORDER BY created DESC LIMIT 100''',(profile,)).fetchall()
+        pages=set()
+        for row in rows:
+            result=json.loads(row['action'])
+            if any(c.get('server')=='playwright' and c.get('tool')=='browser_snapshot'
+                   and c.get('success') is True for c in result.get('tool_calls',[])):
+                pages.update(x.split(' · ',2)[2] for x in result.get('checks',[])
+                             if x.startswith('浏览器只读核查 · ') and x.count(' · ')==2 and '未完成' not in x)
+        return pages
+
     def context(self, task):
         with self.db() as db:
             rows = db.execute('''SELECT sender,text FROM tasks WHERE kind=? AND target=? AND profile=?

@@ -195,21 +195,36 @@ class TransientCodexError(RuntimeError):
     """Only retry known temporary model failures."""
 
 
+class RateLimited(TransientCodexError):
+    """Explicit upstream throttling, not an exhausted account quota."""
+
+
+class IncompatiblePreference(RuntimeError):
+    """CLI or account rejected a model or service tier."""
+
+
 def codex_failure(message, code=None):
     # Never persist CLI output, which can contain prompts, URLs or credentials.
     msg = str(message).lower()
     for pattern, hint in (
-        (r'insufficient_quota|usage limit|quota exceeded|billing|credits exhausted', 'Codex 可用额度不足，请检查额度后重试'),
+        (r'insufficient_quota|usage limit|quota exceeded|exceeded your current quota|billing|credits exhausted', 'Codex 可用额度不足，请检查额度后重试'),
         (r'\b401\b|not logged|unauthorized|token expired|invalid_api_key', 'Codex 登录失效，请重新登录'),
         (r'\b403\b|forbidden|permission denied', 'Codex 拒绝访问，请检查账号和模型权限'),
         (r'invalid.*schema|invalid_json_schema', 'Codex 不接受当前结果格式，请检查模型兼容性'),
         (r'context_length_exceeded|context window|too many tokens', '输入超过模型上下文限制，请缩短内容'),
-        (r'model_not_found|model .*not supported|unsupported model', '当前模型不可用，请检查模型设置'),
         (r'invalid configuration|error loading config|unknown field', 'Codex 配置无法加载，请检查本机配置'),
     ):
         if re.search(pattern,msg):return RuntimeError(hint)
+    if re.search(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|response code)\s*[:=]?\s*429\b|\b429\s+too many requests\b', msg) or (
+            isinstance(message, dict) and any(str(message.get(k)) == '429' for k in ('status','status_code','code'))):
+        return RateLimited('Codex 请求限流（HTTP 429）')
+    if re.search(r'\brate[ _-]limit(?:[ _-](?:exceeded|reached)|ed)\b|\btoo many requests\b', msg):
+        return RateLimited('Codex 请求限流（服务端频率限制）')
+    if re.search(r'model_not_found|model [^\n]*not supported|unsupported model',msg):
+        return IncompatiblePreference('当前模型不可用，请检查模型设置')
+    if re.search(r'(?:unsupported|invalid|unknown) service[ _-]tier|service[ _-]tier[^\n]*(?:not supported|unavailable|not available|invalid)',msg):
+        return IncompatiblePreference('当前服务等级不可用')
     for pattern, hint in (
-        (r'\b429\b|rate limit|too many requests', 'Codex 请求限流'),
         (r'\b(500|502|503|504)\b|service unavailable|overloaded', 'Codex 服务暂时不可用'),
         (r'timeout|timed out|\b408\b', 'Codex 请求超时'),
         (r'connection reset|stream disconnected|connection closed|broken pipe|temporary failure|error sending request', 'Codex 网络连接中断'),
@@ -257,6 +272,10 @@ MAX_CODEX_CALLS = 10
 _CODEX_SLOTS = threading.BoundedSemaphore(MAX_CODEX_CALLS)
 
 
+_fallback_until = {}
+_fallback_lock = threading.Lock()
+
+
 class Codex:
     def __init__(self, model='', images=(), local_capabilities=False):
         self.model = model
@@ -278,12 +297,49 @@ class Codex:
                 pass
 
     def complete(self, prompt, schema):
+        from .local_codex import inference_defaults
+        inherited, tier = inference_defaults()
+        self._model_override = self.model or inherited
+        self._tier = tier
+        preference = (self.local_capabilities, self.model, self._model_override, tier)
+        with _fallback_lock:
+            if time.monotonic() < _fallback_until.get(preference, 0):
+                self._model_override, self._tier = self.model, ''
+        fallback = False
+        delays = (30, 60, 120)
+        retries = 0
         while not self.cancelled.is_set():
-            if _CODEX_SLOTS.acquire(timeout=.2):
+            if not _CODEX_SLOTS.acquire(timeout=.2):
+                continue
+            try:
                 try:
-                    return self._complete(prompt, schema)
+                    result = self._complete(prompt, schema)
                 finally:
                     _CODEX_SLOTS.release()
+                if fallback:
+                    with _fallback_lock:
+                        if len(_fallback_until) >= 64:
+                            _fallback_until.clear()
+                        _fallback_until[preference] = time.monotonic() + 900
+                return result
+            except IncompatiblePreference:
+                if self.tool_started.is_set() or self.tool_calls or not (self._tier or self._model_override != self.model):
+                    raise
+                self._model_override, self._tier = self.model, ''
+                fallback = True
+                if self.on_progress:
+                    self.on_progress('本机模型或服务等级不兼容，改用默认设置')
+            except RateLimited as exc:
+                if self.tool_started.is_set() or self.tool_calls:
+                    raise
+                if retries == len(delays):
+                    raise RuntimeError(f'{exc}，已自动重试 {retries} 次') from None
+                delay = delays[retries]
+                retries += 1
+                if self.on_progress:
+                    self.on_progress(f'{exc}，等待 {delay} 秒后自动重试（{retries}/{len(delays)}）')
+                if self.cancelled.wait(delay):
+                    break
         raise RuntimeError('分析已取消')
 
     def _complete(self, prompt, schema):
@@ -303,8 +359,9 @@ class Codex:
                     '--skip-git-repo-check', '--sandbox', 'read-only', '-C', temp,
                     '--output-schema', str(schema_path), '--output-last-message', str(output),
                     '--color', 'never', '-c', 'approval_policy="never"', '-c', 'web_search="disabled"']
+            args.append('--json')
             if not self.local_capabilities:args.append('--ignore-user-config')
-            else:args.extend(['--json','--strict-config','--disable','skill_mcp_dependency_install','--disable','tool_call_mcp_elicitation'])
+            else:args.extend(['--strict-config','--disable','skill_mcp_dependency_install','--disable','tool_call_mcp_elicitation'])
             # External tools are restricted through a per-run local Codex snapshot.
             # No shell, browser, connector, plugin, or delegated agent tools are made available.
             for feature in ('shell_tool', 'unified_exec', 'apps', 'plugins', 'remote_plugin', 'hooks',
@@ -314,18 +371,20 @@ class Codex:
                 if self.local_capabilities and feature in ('skill_search','view_image','code_mode_host'):continue
                 args.extend(['--disable', feature])
             args.extend(['--disable' if self.local_capabilities else '--enable', 'skip_host_skill_discovery'])
-            if self.model:
-                args.extend(['--model', self.model])
+            if self._model_override:
+                args.extend(['--model', self._model_override])
+            if self._tier:
+                args.extend(['-c', 'service_tier='+json.dumps(self._tier)])
             for image in self.images:
                 args.extend(['--image',str(image)])
             args.append('-')
             self.tool_calls = []
-            proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE if self.local_capabilities else subprocess.DEVNULL,
+            proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True, start_new_session=True, env=environment)
             self.process = proc
             failures = []
             reader = None
-            if self.local_capabilities and getattr(proc, 'stdout', None):
+            if getattr(proc, 'stdout', None):
                 stream, proc.stdout = proc.stdout, None
                 reader = threading.Thread(target=collect_tool_events, args=(stream,self.tool_calls,failures,self.tool_started,self.on_progress), daemon=True)
                 reader.start()

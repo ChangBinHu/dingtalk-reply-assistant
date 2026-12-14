@@ -19,8 +19,23 @@ HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}')
 PAGE = re.compile(r'https://'+HOST.pattern+r'/[a-zA-Z0-9_./~-]*(?:#/[a-zA-Z0-9_./~-]*)?')
 
 
-class BrowserError(ValueError):
-    pass
+from .browser_auth import BrowserError, keychain, prompt_token, parse_token
+
+AUTH_LOCK=threading.Lock()
+
+
+def authorize():
+    with AUTH_LOCK:
+        token=prompt_token()
+        review(credential=token)
+        keychain('save',token)
+        return dict(remembered=True,message='已验证并保存到本机钥匙串，后续自动连接')
+
+
+def disconnect():
+    with AUTH_LOCK, LOCK:
+        keychain('remove')
+        return dict(remembered=False,message='已清除本机授权。要让令牌彻底失效，请在扩展中轮换令牌。')
 
 
 def validate_pages(pages):
@@ -62,7 +77,9 @@ def node():
 
 
 def status():
-    return dict(installed=bool(node() and CLI.is_file()))
+    try:remembered=bool(keychain('exists'))
+    except (OSError,BrowserError):remembered=False
+    return dict(installed=bool(node() and CLI.is_file()),remembered=remembered)
 
 
 def check_page(text,url):
@@ -101,15 +118,19 @@ def excerpt(content,goal):
 
 
 class Session:
-    def __init__(self,args,directory,cancelled):
+    def __init__(self,args,directory,cancelled,credential=None):
+        self.credential=credential
         self.args,self.directory,self.cancelled=args,directory,cancelled
         self.buffer=b''
         self.seq=0
 
     def __enter__(self):
+        env={k:os.environ[k] for k in ('HOME','PATH','TMPDIR','LANG','USER') if k in os.environ}
+        token=self.credential or keychain('read')
+        if token:env['PLAYWRIGHT_MCP_EXTENSION_TOKEN']=token
         self.p=subprocess.Popen(self.args,cwd=self.directory,stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0,
-            env={k:os.environ[k] for k in ('HOME','PATH','TMPDIR','LANG','USER') if k in os.environ})
+            env=env)
         try:
             self.rpc('initialize',dict(protocolVersion='2025-06-18',capabilities={},
                 clientInfo=dict(name='钉小助',version='1')))
@@ -160,7 +181,7 @@ class Session:
         return text
 
 
-def review(url=None,cancelled=lambda:False):
+def review(url=None,cancelled=lambda:False,*,credential=None):
     if url is not None and safe_url(url)!=url:raise BrowserError('网页地址无效或可能包含凭据')
     if not status()['installed']:raise BrowserError('请先安装 Node.js 和 Playwright MCP')
     if not LOCK.acquire(False):raise BrowserError('另一项浏览器核查正在进行，请稍后重试')
@@ -169,7 +190,7 @@ def review(url=None,cancelled=lambda:False):
             args=[node(),str(CLI),'--extension','--background','--session-name','钉小助',
                   '--timeout-navigation','20000','--output-dir',directory]
             if url:args.extend(['--allowed-origins',urlsplit(url).scheme+'://'+urlsplit(url).netloc])
-            with Session(args,directory,cancelled) as session:
+            with Session(args,directory,cancelled,credential) as session:
                 if cancelled():raise BrowserError('浏览器核查已取消')
                 if url is None:
                     session.call('browser_tabs',{'action':'list'})
@@ -187,3 +208,21 @@ def review(url=None,cancelled=lambda:False):
         raise BrowserError('无法读取 Playwright MCP 响应，请检查安装和连接') from None
     finally:
         LOCK.release()
+
+
+def historical_page(text, rows, pages, verified):
+    """Only reuse a unique, related, previously verified or explicitly listed display page."""
+    validate_pages(pages)
+    if not pages or re.search(r'https?://',text,re.I):
+        return None
+    matches=set()
+    for body in rows:
+        page=target(body,pages)
+        if not page or not PAGE.fullmatch(page) or (pages==['*'] and page not in verified):
+            continue
+        label=re.sub(r'https?://\S+', '',body)
+        # Require a meaningful shared phrase outside the URL.
+        if any(word.lower() in text.lower() for word in re.findall(
+                r'(?=([\u4e00-\u9fff]{4}|[a-zA-Z][\w.-]{4,}))',label)):
+            matches.add(page)
+    return next(iter(matches)) if len(matches)==1 else None

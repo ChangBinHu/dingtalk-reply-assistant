@@ -58,3 +58,10 @@
 .rule-replies label.check{margin:0;cursor:pointer}
 .rule-replies label:has(:disabled){opacity:.55;cursor:default}
 .rule-replies small{flex-basis:100%;line-height:1.65}
+.sop-dialog{width:min(680px,92vw);max-height:86vh;overflow:auto;padding:22px;color:var(--ink);border:1px solid var(--line);border-radius:16px}
+.sop-dialog::backdrop{background:#102e2a55}
+.sop-form,.sop-content{display:grid;gap:14px}
+.sop-form label{display:grid;gap:6px}
+.sop-form textarea{min-height:0;line-height:1.6}
+.sop-item{padding:14px;border:1px solid var(--line);border-radius:10px}
+.sop-save{align-items:center;flex-wrap:wrap}

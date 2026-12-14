@@ -69,6 +69,8 @@ function renderDetail() {
   if(t.status==='action_replied'&&delivery?.send_uuid&&delivery.send_uuid===t.reply_history?.at(-1)?.send_uuid)
     body.append(el('p','notice',delivery.kind==='clarification'?'已自动追问 · 等待补充':'已自动回复已核实的部分 · 待办保留'));
   else if(delivery&&t.status==='sent')body.append(el('p','notice',t.snapshot.previous_turn?'连续对话 · 已自动回复':'免审核规则 · 已自动回复'));
+  else if(decision?.auto_reply&&decision.question_rule&&['action_ready','action_running'].includes(t.status)&&t.analysis.action_plan?.execution_mode!=='manual')
+    body.append(el('p','notice','正在只读核查。缺少必要信息时可自动追问，业务操作仍需人工确认。'));
   else if(decision?.auto_reply&&['action_ready','action_running'].includes(t.status)&&t.analysis.action_plan?.execution_mode!=='manual')body.append(el('p','notice','免审核自动回复已开启，核查通过后将直接回复原会话。'));
   if(t.error&&t.status!=='action_failed')body.append(el('div','notice',t.error));
   if(t.analysis.action_plan)renderAction(t,body);
@@ -98,6 +100,13 @@ function renderDetail() {
     } else { body.append(el('p','muted',snap.basis||'未检索代码')); }
   }
   renderDiscussion(t,body);
+  if(t.action?.sop_name)body.append(el('p','muted','本轮参考 SOP · '+t.action.sop_name));
+  if(t.profile&&t.action?.summary&&['action_done','action_blocked','action_replied','sent','resolved'].includes(t.status)){
+    const row=el('div','actions sop-save'),button=el('button','secondary','保存为 SOP');
+    button.onclick=()=>previewSop(t);
+    row.append(el('span','muted','由 Codex 总结本次讨论和处理结果，预览编辑后保存到本机。'),button);
+    body.append(row);
+  }
   for(const sent of t.reply_history||[])body.append(section('已发送的回复 · '+time(sent.at),el('pre','reply-preview',sent.text)));
   if(t.draft) {
     const area=el('div','draft-area'); area.append(el('div','section-label','回复草稿 · 可修改后发送'));
@@ -254,8 +263,8 @@ function renderDiscussion(t,body) {
     input.placeholder=first?'可以补充要求，或按原目标开始处理':'补充信息、调整目标或要求重新检查，例如「只对比 base 环境的支付回调配置」';
     input.value=discussionInputs.get(t.id)||'';
     input.oninput=()=>discussionInputs.set(t.id,input.value);
-    if(capability==='context'&&!plan.workflow?.preparation_only&&state.config.browser_pages?.length){
-      if(state.config.browser_pages[0]==='*')panel.append(el('p','muted','已允许只读核查任意网站。需要核查时请提供一个完整网址。'));
+    if(capability==='context'&&state.config.browser_pages?.length){
+      if(state.config.browser_pages[0]==='*')panel.append(el('p','muted','已允许只读核查网页。无法定位时，可补充一个完整网址。'));
       else {
         const [label,pages]=field('用 Playwright 核查已授权页面','','select');
         pages.append(new Option('选择网址插入对话',''));
@@ -678,14 +687,29 @@ async function loadCapabilities(){
   $('local-codex-source').textContent='配置来源：'+data.config_path+(data.config_exists?'':'（尚未找到配置文件）')+' · 无需在钉小助中另行保存';
   const list=$('capability-list');list.replaceChildren();
   const browser=el('article','capability-card');
-  const status=el('p','muted',data.playwright?.installed?'已找到本机服务，连接时请在 Chrome 中允许使用新空白页。':'请安装 Node.js 和 Playwright MCP。');
+  const status=el('p','muted',data.playwright?.remembered?'已记住授权，使用本机钥匙串自动连接。':data.playwright?.installed?'已找到本机服务，未记住授权时请在 Chrome 中允许使用新空白页。':'请安装 Node.js 和 Playwright MCP。');
   const extension=el('a','','安装官方 Chrome 扩展');
   extension.href='https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm';
   extension.target='_blank';extension.rel='noopener noreferrer';
-  const test=el('button','secondary','检测连接');
+  const remember=el('button','primary','连接并记住授权');
+  const forget=el('button','secondary','解除授权');
+  const test=el('button','secondary','测试连接');
+  remember.disabled=!data.playwright?.installed;
+  forget.hidden=!data.playwright?.remembered;
+  const authorization=async operation=>{
+    status.textContent=operation==='remember'?'请在 macOS 授权框中粘贴扩展令牌，等待验证…':'正在清除本机授权…';
+    try{
+      const result=await api('/api/capabilities/playwright',{operation});
+      forget.hidden=!result.remembered;
+      data.playwright.remembered=result.remembered;
+      status.textContent=result.message;
+    }catch(e){status.textContent=e.message;}
+  };
+  remember.onclick=action(()=>authorization('remember'));
+  forget.onclick=action(()=>authorization('forget'));
   test.disabled=!data.playwright?.installed;
   test.onclick=action(async()=>{
-    status.textContent='等待 Chrome 授权，请勿勾选已有标签页…';
+    status.textContent=data.playwright?.remembered?'正在使用钥匙串测试连接…':'等待 Chrome 授权，请勿勾选已有标签页…';
     try{status.textContent=(await api('/api/capabilities/playwright',{})).message+'，业务页面仍需单独核查。';}
     catch(e){status.textContent=e.message;}
   });
@@ -701,9 +725,10 @@ async function loadCapabilities(){
     state.config=await api('/api/capabilities/browser-pages',{browser_pages});
     if(!all.checked)pages.value=state.config.browser_pages.join('\n');toast('页面授权已保存');
   });
-  const buttons=el('div','actions');buttons.append(extension,test,save);
+  const buttons=el('div','actions');buttons.append(extension,remember,test,forget,save);
   browser.append(el('h3','','Playwright MCP · Chrome 只读核查'),status,
-    toggle,el('p','muted','开启后，工具类待办原文或手动目标中的单个 HTTP(S) 网页会使用登录态打开，页面文字节选会交给 Codex。链接可能来自其他人，请留意访问风险。每次连接可能需要允许。不会点击提交或审批。关闭并清空地址后停止读取。'),
+    el('p','muted','在 Chrome 打开 Playwright Extension → Manage clients，复制 Token 整行。点击「连接并记住授权」，仅在系统弹框中粘贴。此令牌可访问浏览器登录会话，不要发给他人。解除授权会删除钉小助保存的令牌。'),
+    toggle,el('p','muted','开启后，工具类待办原文或手动目标中的单个 HTTP(S) 网页会使用登录态打开，页面文字节选会交给 Codex。链接可能来自其他人，请留意访问风险。未记住授权时连接可能需要确认。不会点击提交或审批。关闭并清空地址后停止读取。'),
     label,buttons);
   list.append(browser);
   list.append(el('h3','','Chrome · Codex 桌面插件'),el('p','muted',data.chrome?.available?'已发现并启用 · 需在桌面端确认核查，尚未验证网页访问权限':'请在 Codex 桌面端安装并启用 Chrome 插件后刷新'));
@@ -718,3 +743,101 @@ async function loadCapabilities(){
 }
 $('nav-capabilities').onclick=()=>setView('capabilities');
 $('capability-refresh').onclick=action(async()=>{await loadCapabilities();toast('已重新读取本机 Codex 配置');});
+
+const sopFields = [
+  ['name','流程名称',60,1],['scene','适用场景',300,2],['prerequisites','前置条件与工具',400,2],
+  ['steps','处理步骤',1600,6],['exceptions','异常处理',600,3],
+  ['completion','完成标准',400,2],['reply','回复方式',300,2]
+];
+function sopDialog(title) {
+  const dlg=el('dialog','sop-dialog'), head=el('div','panel-head'), close=el('button','secondary small','关闭');
+  close.type='button'; close.onclick=()=>dlg.close();
+  head.append(el('h2','',title),close);
+  const content=el('div','sop-content'), status=el('p','muted');
+  status.setAttribute('role','status');
+  dlg.append(head,status,content);
+  document.body.append(dlg);
+  dlg.onclose=()=>dlg.remove();
+  dlg.showModal();
+  async function run(fn) {
+    const buttons=[...content.querySelectorAll('button')];
+    buttons.forEach(b=>b.disabled=true);
+    try {await fn();} catch(e) {status.textContent=e.message; status.className='notice';dlg.scrollTop=0;}
+    finally {buttons.forEach(b=>b.disabled=false);}
+  }
+  return {dlg,content,status,run};
+}
+function sopEditor(ui,profile,doc,original,done) {
+  const {content,status,run}=ui, form=el('form','sop-form');
+  if(original) {
+    const compare=el('details');
+    compare.append(el('summary','','查看已保存版本 · '+original.doc.name));
+    for(const [k,label] of sopFields)compare.append(el('strong','',label),el('pre','',original.doc[k]));
+    form.append(compare);
+  }
+  for(const [key,label,limit,rows] of sopFields) {
+    const field=el('label','',label), input=el(rows===1?'input':'textarea');
+    input.name=key; input.maxLength=limit; input.required=true; input.value=doc[key];input.rows=rows;
+    field.append(input);form.append(field);
+  }
+  const save=el('button','primary',original?'确认更新 SOP':'确认保存 SOP');
+  form.append(save);
+  form.onsubmit=e=>{
+    e.preventDefault();
+    run(async()=>{
+      const data=Object.fromEntries(new FormData(form));
+      await api('/api/sops/save',{profile,doc:data,id:original?.id,version:original?.version});
+      toast('SOP 已保存在本机');done();
+    });
+  };
+  status.className='muted';
+  status.textContent='保存前请核对步骤并移除人员、编号和敏感信息。相似待办会参考流程，原有权限不变。';
+  content.append(form);
+}
+function previewSop(t) {
+  const ui=sopDialog('保存为 SOP'), {dlg,status,content,run}=ui;
+  function generate(original) {
+    run(async()=>{
+      status.className='muted';status.textContent=original?'正在合并已有流程…':'Codex 正在总结原消息、讨论与处理结果，请稍候…';
+      const preview=await api('/api/sops/preview',{task:t.id,taskVersion:t.version,id:original?.id,version:original?.version});
+      if(!dlg.open)return;
+      content.replaceChildren();
+      if(!original&&preview.similar.length) {
+        content.append(el('strong','','发现相似 SOP，可合并后再确认'));
+        for(const item of preview.similar) {
+          const merge=el('button','secondary','合并预览 · '+item.doc.name);
+          merge.onclick=()=>{if(!content.querySelector('form')?.dataset.edited||confirm('重新总结会替换当前未保存的编辑，继续吗？'))generate(item);};
+          content.append(merge);
+        }
+      }
+      if(original) {
+        const back=el('button','secondary','放弃合并，重新生成独立流程');
+        back.onclick=()=>generate();content.append(back);
+      }
+      sopEditor(ui,preview.profile,preview.doc,original,()=>dlg.close());
+      const form=content.querySelector('form');form.oninput=()=>form.dataset.edited='1';
+      dlg.scrollTop=0;
+    });
+  }
+  generate();
+}
+$('manage-sops').onclick=()=>{
+  const ui=sopDialog('本机 SOP'), {dlg,status,content,run}=ui;
+  function list() {
+    run(async()=>{
+      status.textContent='正在读取当前账号的 SOP…';
+      const {profile,items}=await api('/api/sops/list',{});
+      content.replaceChildren();
+      status.textContent=items.length?'唯一匹配的流程会供 Codex 参考。删除后不再用于新任务。':'在有处理结果的待办中点击「保存为 SOP」即可创建。';
+      for(const item of items) {
+        const row=el('div','sop-item'),edit=el('button','secondary','查看与编辑'),remove=el('button','danger','删除');
+        edit.onclick=()=>{content.replaceChildren();sopEditor(ui,profile,item.doc,item,list);};
+        remove.onclick=()=>{if(confirm('确定删除「'+item.doc.name+'」？'))run(async()=>{
+          await api('/api/sops/delete',{profile,id:item.id,version:item.version}); list();
+        });};
+        row.append(el('strong','',item.doc.name),el('p','muted',item.doc.scene),edit,remove);content.append(row);
+      }
+    });
+  }
+  list();
+};
