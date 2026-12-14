@@ -182,6 +182,7 @@ def build(args):
         app=output/appname;contents=app/'Contents';resources=contents/'Resources'
         macos=contents/'MacOS';macos.mkdir(parents=True);resources.mkdir()
         shutil.copyfile(ROOT/'assets/AppIcon.icns',resources/'AppIcon.icns')
+        shutil.copyfile(ROOT/'assets/DingOrbit.png',resources/'DingOrbit.png')
         shutil.copytree(temp/'frozen/DingCodeBackend',resources/'backend',symlinks=True)
         licenses(resources/'ThirdPartyNotices')
         dws_metadata=bundle_dws(resources,arch)

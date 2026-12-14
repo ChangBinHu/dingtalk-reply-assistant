@@ -61,13 +61,40 @@ import AppKit
         precondition(!AvatarHoverPose(point:NSPoint(x:1,y:87),enabled:true).active)
         let disabled=AvatarHoverPose(point:NSPoint(x:35,y:55),enabled:false)
         precondition(!disabled.active && disabled.eyeOffset == .zero)
-        let arm=NSRect(x:5,y:18,width:10,height:20)
-        precondition(avatarArmFrame(arm,time:0,active:false,right:false)==arm)
-        precondition(avatarArmFrame(arm,time:0,active:true,right:false) != avatarArmFrame(arm,time:0.3,active:true,right:false))
-        for tick in 0...60 {
-            let frame=avatarArmFrame(arm,time:Double(tick)/12,active:true,right:false)
-            precondition(arm.contains(frame),"arm movement must stay within original bounds")
+        precondition(PetMotion.idle.column(at:0.1)==0)
+        precondition(PetMotion.idle.column(at:0.3)==1)
+        precondition(PetMotion.wave.column(at:0.48)==3)
+        precondition(PetMotion.wave.column(at:0.71)==0)
+        precondition(PetMotion.choose(moving:false,drag:true,hover:true,working:true,attention:true,ready:true) == .idle)
+        precondition(PetMotion.choose(moving:true,drag:false,hover:true,working:true,attention:false,ready:false) == .wave)
+        precondition(PetMotion.choose(moving:true,drag:false,hover:false,working:true,attention:false,ready:false) == .review)
+        if let sheet=CommandLine.arguments.dropFirst().first {
+            let atlas=PetAtlas(url:URL(fileURLWithPath:sheet))!
+            let rect=NSRect(x:0,y:0,width:70,height:88)
+            for motion in PetMotion.allCases {
+                for col in motion.durations.indices {
+                    let frame=atlas.frame(motion,col)
+                    precondition(frame.contains(NSPoint(x:35,y:44),in:rect))
+                    precondition(!frame.contains(NSPoint(x:0,y:0),in:rect))
+                    precondition(!frame.contains(NSPoint(x:69,y:87),in:rect))
+                }
+            }
         }
+        let still=AvatarGreeting(elapsed:0)
+        precondition(still.lift == 0 && still.tilt == 0)
+        var highest:CGFloat=0, lowest:CGFloat=88
+        for tick in 0...150 {
+            let pose=AvatarGreeting(elapsed:Double(tick)/30)
+            precondition(abs(pose.tilt)<=8 && pose.lift<=4 && pose.lift>=0)
+            for right in [false,true] {
+                let hand=pose.hand(right:right)
+                precondition(NSRect(x:0,y:0,width:70,height:88).contains(hand))
+                highest=max(highest,hand.midY)
+                lowest=min(lowest,hand.midY)
+            }
+        }
+        precondition(highest-lowest>20,"greeting should raise hands to cheek height")
+        precondition(AvatarGreeting(elapsed:0.3).hand(right:true).midY > 42)
         let slow=AvatarThinkingPulse(time:0,reducedMotion:false)
         let bright=AvatarThinkingPulse(time:Double.pi/12,reducedMotion:false)
         precondition(slow.halo != bright.halo && slow.alpha != bright.alpha)

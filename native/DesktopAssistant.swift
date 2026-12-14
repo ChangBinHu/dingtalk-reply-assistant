@@ -20,28 +20,41 @@ private struct ActivityItem: Decodable {
     let profile: String
 }
 
-// Original vector mascot: no remote assets or additional permissions.
+// Bundled pixel mascot. The vector drawing remains available without the atlas.
 private class AssistantAvatar: NSView {
+    private let atlas=Bundle.main.url(forResource:"DingOrbit",withExtension:"png").flatMap(PetAtlas.init)
+    private var motion:PetMotion = .idle
+    private var motionStart:TimeInterval=0
+    private var displayed:PetFrame?
+    private var direction:PetMotion = .run
+    private var lastCursor:NSPoint?
+
+    var hitRegions:AssistantMouseRegions {
+        AssistantMouseRegions(avatar:bounds,card:nil,pet:displayed)
+    }
+
     var working = false
     var attention = false
+    var failed = false
     private var animationEnabled = true
     private var clock: Timer?
     private var readyKeys: Set<String>?
+    private var greetingStart: TimeInterval?
     private var bounceUntil: TimeInterval = 0
     private var moving: Bool { animationEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     func configure(animations: Bool, working: Bool, attention: Bool, ready: Set<String>) {
         self.animationEnabled=animations;self.working=working;self.attention=attention
         if let previous=readyKeys, !ready.subtracting(previous).isEmpty {
-            bounceUntil=ProcessInfo.processInfo.systemUptime+1.2
+            bounceUntil=ProcessInfo.processInfo.systemUptime+(atlas == nil ? 1.2 : 0.84)
         }
         readyKeys=ready
         syncTimer();needsDisplay=true
     }
-    func suspendAnimation() {clock?.invalidate();clock=nil}
+    func suspendAnimation() {clock?.invalidate();clock=nil;greetingStart=nil}
     private func syncTimer() {
         let enabled=moving && window != nil && !isHidden
         if enabled && clock == nil {
-            clock=Timer.scheduledTimer(withTimeInterval:1.0/12,repeats:true) { [weak self] _ in
+            clock=Timer.scheduledTimer(withTimeInterval:atlas != nil ? 1.0/20 : (greetingStart == nil ? 1.0/12 : 1.0/30),repeats:true) { [weak self] _ in
                 guard let self=self else {return}
                 if !self.moving || self.window == nil {self.syncTimer();return}
                 if self.window?.isVisible == true {self.needsDisplay=true}
@@ -61,6 +74,8 @@ private class AssistantAvatar: NSView {
     override func mouseDown(with event:NSEvent) {
         grabPoint=nil;dragging=false
         if event.clickCount==2 {onDoubleClick?();return}
+        lastCursor=window?.convertPoint(toScreen:event.locationInWindow)
+        direction = .run
         grabPoint=event.locationInWindow
     }
     override func mouseDragged(with event:NSEvent) {
@@ -68,13 +83,38 @@ private class AssistantAvatar: NSView {
         let cursor=window.convertPoint(toScreen:event.locationInWindow)
         let delta=NSPoint(x:event.locationInWindow.x-grab.x,y:event.locationInWindow.y-grab.y)
         guard dragging || hypot(delta.x,delta.y)>=3 else {return}
+        if let last=lastCursor, abs(cursor.x-last.x)>1 {
+            direction=cursor.x>last.x ? .right : .left
+        }
+        lastCursor=cursor
         dragging=true
+        needsDisplay=true
         onDrag?(NSPoint(x:cursor.x-grab.x,y:cursor.y-grab.y),false)
     }
     override func mouseUp(with event:NSEvent) {
-        if dragging,let window=window {onDrag?(window.frame.origin,true)}
+        if dragging,let window=window {onDrag?(window.frame.origin,true);needsDisplay=true}
         grabPoint=nil;dragging=false
     }
+    private func drawPet(_ atlas:PetAtlas, time:TimeInterval, pointer:NSPoint) {
+        // The neutral silhouette stabilizes hover while the waving hand moves.
+        // Only the actual displayed frame captures clicks.
+        let hover=atlas.frame(.idle,0).contains(pointer,in:bounds)
+        var next=PetMotion.choose(moving:moving,drag:dragging,hover:hover,working:working,
+                                  attention:attention || failed,ready:bounceUntil>time)
+        if next == .run {next=direction}
+        if next == .wait && failed {next = .failed}
+        if next != motion {motion=next;motionStart=time}
+        let column=moving ? motion.column(at:time-motionStart) : 0
+        let frame=atlas.frame(motion,column)
+        guard let context=NSGraphicsContext.current?.cgContext else {return}
+        context.saveGState()
+        context.clear(bounds)
+        context.interpolationQuality = .high
+        context.draw(frame.image,in:frame.destination(bounds))
+        context.restoreGState()
+        displayed=frame
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         func shape(_ rect: NSRect, _ radius: CGFloat, _ color: NSColor) {
             color.setFill();NSBezierPath(roundedRect:rect,xRadius:radius,yRadius:radius).fill()
@@ -82,7 +122,13 @@ private class AssistantAvatar: NSView {
         let time=ProcessInfo.processInfo.systemUptime
         let phase=moving ? time : 0
         let pointer=window.map {convert($0.convertPoint(fromScreen:NSEvent.mouseLocation),from:nil)} ?? NSPoint(x:-1,y:-1)
-        let hover=AvatarHoverPose(point:pointer,enabled:moving)
+        if let atlas=atlas {drawPet(atlas,time:time,pointer:pointer);return}
+        let hover=AvatarHoverPose(point:pointer,enabled:moving && !dragging)
+        if hover.active != (greetingStart != nil) {
+            greetingStart=hover.active ? time : nil
+            clock?.invalidate();clock=nil;syncTimer()
+        }
+        let pose=AvatarGreeting(elapsed:time-(greetingStart ?? time))
         let pulse=moving ? 0.7+0.3*sin(phase*(hover.active ? 6 : working ? 5 : 2)) : 1
         let bounce=moving && bounceUntil>time ? abs(sin((bounceUntil-time)*9))*2 : 0
         if working && moving {
@@ -96,19 +142,20 @@ private class AssistantAvatar: NSView {
         for (index,part) in AssistantMouseRegions.avatarShapes.enumerated() {
             let color: NSColor = index == 3 || index == 4 || index == 6 ? .systemTeal :
                 index == 7 ? (working ? NSColor.systemOrange : attention ? NSColor.systemOrange : NSColor.systemMint).withAlphaComponent(working ? 1 : pulse) : .systemBlue
-            if hover.active && (index == 3 || index == 4) {
-                // Clip to the fixed arm silhouette; mouse geometry never changes.
-                shape(part.0,part.1,NSColor.systemTeal.blended(withFraction:0.3,of:.systemBlue) ?? .systemTeal)
-                NSGraphicsContext.saveGraphicsState()
-                NSBezierPath(roundedRect:part.0,xRadius:part.1,yRadius:part.1).addClip()
-                shape(avatarArmFrame(part.0,time:phase,active:true,right:index == 4),4,.cyan)
-                NSGraphicsContext.restoreGraphicsState()
-            } else {
-                shape(part.0,part.1,color)
-            }
+            // Keep the fixed hit area painted as the shoulder when the hand rises.
+            let shoulder=hover.active && (index == 3 || index == 4)
+            shape(part.0,part.1,shoulder ? .systemBlue : color)
         }
         if working {
             shape(NSRect(x:33,y:79,width:3,height:3),1.5,.yellow)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        if hover.active {
+            let tilt=NSAffineTransform()
+            tilt.translateX(by:35+pose.wave*2, yBy:54+pose.lift)
+            tilt.rotate(byDegrees:pose.tilt)
+            tilt.translateX(by:-35,yBy:-54)
+            tilt.concat()
         }
         shape(NSRect(x:14,y:42,width:42,height:24),8,NSColor(calibratedRed:0.07,green:0.16,blue:0.31,alpha:1))
         let blink=moving && phase.truncatingRemainder(dividingBy:5)<0.18
@@ -126,11 +173,30 @@ private class AssistantAvatar: NSView {
         } else {
             shape(NSRect(x:30,y:46+bounce,width:10,height:2),1,.systemTeal)
         }
+        NSGraphicsContext.restoreGraphicsState()
+        if hover.active {
+            NSGraphicsContext.saveGraphicsState()
+            let mask=NSBezierPath()
+            for (rect,radius) in AssistantMouseRegions.avatarShapes {
+                mask.append(NSBezierPath(roundedRect:rect,xRadius:radius,yRadius:radius))
+            }
+            mask.addClip()
+            for right in [false,true] {
+                let hand=pose.hand(right:right)
+                let arm=NSBezierPath()
+                arm.move(to:NSPoint(x:right ? 58 : 12,y:31))
+                arm.line(to:NSPoint(x:hand.midX,y:hand.midY))
+                arm.lineWidth=10;arm.lineCapStyle = .round
+                NSColor.systemTeal.setStroke();arm.stroke()
+                shape(hand,5,.cyan)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
         if moving {
             shape(NSRect(x:22,y:13,width:26,height:2),1,NSColor.cyan.withAlphaComponent(0.25+0.2*sin(phase*2)))
         }
         let mark=NSAttributedString(string:"›_",attributes:[.font:NSFont.monospacedSystemFont(ofSize:15,weight:.bold),.foregroundColor:NSColor.white])
-        mark.draw(at:NSPoint(x:25,y:17+bounce))
+        mark.draw(at:NSPoint(x:25-pose.wave*3,y:17+bounce+pose.lift))
     }
 }
 
@@ -232,7 +298,9 @@ final class DesktopAssistant: NSObject {
         avatarPanel.contentView=avatarView
         avatarView.toolTip="双击打开管理后台；拖动可移动"
         avatarPass=AssistantMousePassthrough(window:avatarPanel)
-        avatarPass?.regions=AssistantMouseRegions(avatar:avatarView.bounds,card:nil)
+        avatarPass?.regionProvider = { [weak self] in
+            self?.avatarView.hitRegions ?? AssistantMouseRegions(avatar:nil,card:nil)
+        }
         if let saved=UserDefaults.standard.string(forKey:positionKey) {
             anchor=NSPointFromString(saved)
         } else if let legacy=UserDefaults.standard.string(forKey:"NSWindow Frame DingCodeActivity"),
@@ -393,6 +461,7 @@ final class DesktopAssistant: NSObject {
     }
     private func render(_ next: ActivityFeed) {
         let items=next.items.filter {!visibility.isHidden($0.id)}
+        avatarView.failed=items.contains {["failed","action_failed"].contains($0.status)}
         avatarView.configure(animations:next.animate_avatar ?? true,
             working:items.contains {$0.status == "analyzing" || $0.status == "action_running"},
             attention:items.contains {$0.phase == "需要介入"},

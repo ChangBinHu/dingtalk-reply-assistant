@@ -74,6 +74,7 @@ def build():
         resources=staged/'Contents/Resources'
         resources.mkdir()
         shutil.copyfile(ROOT/'assets/AppIcon.icns', resources/'AppIcon.icns')
+        shutil.copyfile(ROOT/'assets/DingOrbit.png', resources/'DingOrbit.png')
         info = {'CFBundleIdentifier': 'local.dingcode.floating', 'CFBundleName': '钉小助', 'CFBundleDisplayName': '钉小助',
                 'CFBundleIconFile': 'AppIcon.icns',
                 'CFBundleExecutable': BINARY.name, 'CFBundlePackageType': 'APPL',
@@ -125,7 +126,7 @@ def main():
             subprocess.run(['swiftc', str(ROOT/'native/Policy.swift'), str(ROOT/'native/PolicyTests.swift'), '-o', test], check=True)
             subprocess.run([test], check=True)
             subprocess.run(['swiftc', str(ROOT/'native/MousePassthrough.swift'), str(ROOT/'native/MousePassthroughTests.swift'), '-o', test], check=True)
-            subprocess.run([test], check=True)
+            subprocess.run([test, str(ROOT/'assets/DingOrbit.png')], check=True)
 
 
 if __name__ == '__main__':
