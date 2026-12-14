@@ -10,7 +10,7 @@ from urllib.parse import urlsplit, parse_qs
 from .memory import Memory, classify_reply
 from .dingtalk import own_open_id, recent_reply_messages
 
-from .analysis import Analyzer, Codex
+from .analysis import Analyzer, Codex, MAX_CODEX_CALLS
 from . import auto_reply
 from .action_tasks import ActionRunner
 from .action_rules import trial_decision, decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
@@ -68,6 +68,8 @@ class Service:
         self.analyzer = analyzer or Analyzer()
         self.rule_planner = semantic_decide
         self.action_lock = threading.Lock()
+        self.analysis_jobs = {}  # task ID -> (analyzer, thread)
+        self.busy_senders = set()
         self.action_jobs = {}  # task ID -> (runner, thread)
         self.stop_event = threading.Event()
         self.wake = threading.Event()
@@ -357,6 +359,9 @@ class Service:
         cfg=self.config.get()
         if not cfg.get('knowledge_share') or self.stop_event.is_set() or self.store.reply_work_pending():
             return False
+        with self.action_lock:
+            if self.busy_senders:
+                return False
         try:
             profile=self.knowledge_profile()
             def allowed():
@@ -423,110 +428,147 @@ class Service:
             self.dismiss_bot_tasks()
         while not self.stop_event.is_set():
             self.dispatch_auto_action()
-            task = self.store.next_queued()
+            while self.dispatch_analysis():
+                pass
+            self.wake.wait(2)
+            self.wake.clear()
+
+    def dispatch_analysis(self):
+        with self.action_lock:
+            if self.stop_event.is_set() or len(self.analysis_jobs) >= MAX_CODEX_CALLS:
+                return False
+            task = self.store.next_queued(self.busy_senders)
             if not task:
-                self.wake.wait(2)
-                self.wake.clear()
-                continue
-            try:
-                if task['source'] == 'live' and is_acknowledgement(task['text']):
-                    self.store.resolve(task['id'], task['version'], '确认或结束语，无需生成回复')
-                    continue
-                if task['source'] == 'live' and system_message_category(task):
-                    self.store.dismiss(task['id'], task['version'])
-                    continue
-                cfg = self.config.get()
-                rules=cfg['action_rules']
-                revision=rule_fingerprint(rules)
-                incoming=task['snapshot']
-                fresh=(task['version']==1 and task['source']=='live' and incoming.get('incoming_sender')
-                       and incoming.get('incoming_revision')==revision and auto_reply.monitored(cfg,task))
-                previous=None
-                if fresh and any(r['continuous'] and auto_reply.permits(r,task) and
-                                 (not r['keywords'] or not all(k.casefold() in task['text'].casefold() for k in r['keywords'])) for r in rules):
-                    previous=auto_reply.previous_turn(self.store,task,rules,revision)
-                    if previous:task['previous_turn']=previous
-                decision=self.rule_planner(task,cfg['action_rules'],cfg['projects'],self.store.context(task),model_name=cfg.get('model',''))
-                if decision['mode'] in {'auto','ignore'}:
-                    try:
-                        account=self.account_cache.get(cfg['profile'],fresh=True)
-                        active_profile=account.get('corp_id','')+':'+account.get('user_id','')
-                        if not account.get('user_id') or active_profile!=task['profile']:raise ValueError('账号不一致')
-                    except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):
-                        decision.update(mode='manual',reason='无法核对规则所属账号，保留人工确认')
-                if rule_fingerprint(self.config.get()['action_rules'])!=decision['revision']:
-                    decision.update(mode='manual',reason='规则已变化，保留人工确认')
-                if decision['mode']=='ignore':
-                    self.store.update(task['id'],{'queued'},dict(status='dismissed',error=decision['reason'],snapshot=json.dumps(dict(rule_decision=decision),ensure_ascii=False)),task['version'])
-                    continue
-                if decision['mode']=='auto' and task['project_id'] and task['project_id']!=decision['project_id']:
-                    decision.update(mode='manual',reason='手动选择的项目与自动规则不同，保留人工确认')
-                if fresh and decision['mode']=='auto':
-                    for rule in rules:
-                        if ([rule['id']]==decision['rule_ids'] and auto_reply.permits(rule,task)
-                                and decision.get('match_evidence') and not decision.get('prepare_required')):
-                            decision.update(auto_reply=True,handoff=rule['handoff'])
-                            break
-                project_id=decision['project_id'] if decision['mode']=='auto' else task['project_id']
-                task = self.store.start_analysis(task['id'], project_id)
-                cfg['_auto_rule']=decision if decision['mode']=='auto' else None
-                cfg['_action_rule']=decision if decision.get('instructions') else None
-                account = self.identity
-                if task['source'] == 'sample':
-                    try:
-                        account = self.account_cache.get(cfg['profile']) if task['profile'] else {}
-                    except (RuntimeError, OSError, subprocess.TimeoutExpired):
-                        account = {}
-                memory_profile = account.get('corp_id', '')+':'+account.get('user_id', '')
-                eligible = account.get('user_id') and task['profile'] in (account.get('corp_id'), memory_profile)
-                cfg['reply_style'] = self.reply_style(task,cfg,account)
-                cfg['chat_knowledge'] = []
-                cfg['_knowledge_lookup'] = (lambda query, complex_question=False: self.chat_knowledge.context(memory_profile,query,complex_question=complex_question)) if cfg.get('knowledge_share') and eligible else None
-                context=self.store.context(task)
-                if previous and previous['rule'] not in decision.get('rule_ids',[]):previous=None
-                if previous and decision.get('auto_reply'):
-                    context.append(dict(previous_turn=previous))
-                result = self.analyzer.analyze(task, cfg, context)
-                if result is None:
-                    self.store.needs_project(task['id'])
-                    continue
-                project_id, answer, snapshot = result
-                if cfg.get('_action_rule') or cfg.get('_auto_rule'):project_id=decision.get('project_id','')
-                if rule_fingerprint(self.config.get()['action_rules'])!=decision['revision']:
-                    decision.update(mode='manual',reason='分析期间规则已变化，保留人工确认')
-                plan=answer.get('action_plan') or {}
-                if plan and (decision.get('no_rule_match') or decision.get('prepare_required')) and rule_fingerprint(self.config.get()['action_rules'])==decision['revision']:
-                    decision=plan_default_action(task,decision,plan,cfg['projects'],snapshot.get('conversation_context',{}),model_name=cfg.get('model',''))
-                    if decision.get('default_action'):
-                        project_id=decision['project_id'];plan['workflow']=decision
-                if plan and task['source']=='sample' and rule_fingerprint(self.config.get()['action_rules'])==decision['revision']:
-                    decision=trial_decision(task,decision,plan,snapshot.get('trial_mode'),project_id,cfg['projects'])
-                    if decision.get('trial'):
-                        project_id=decision['project_id']
-                        plan['workflow']=decision
-                if (decision.get('auto_reply') and decision['mode']=='auto' and plan.get('missing')
-                        and decision.get('capability')=='context' and not previous):
-                    decision['clarify_only']=True
-                    plan.update(original_missing=plan['missing'],missing=[],goal='只向提问者追问必要的非敏感信息')
-                decision['auto_pending']=decision['mode']=='auto' and bool(plan.get('goal')) and not plan.get('missing')
-                if decision['mode']=='auto' and decision.get('capability')=='external':
-                    decision.update(auto_pending=False,mode='manual',reason='业务工具尚未接入，需人工处理')
-                if decision['mode']=='auto' and not decision['auto_pending']:
-                    decision.update(mode='manual',reason='规则命中，但处理目标不完整，需人工确认')
-                if decision.get('auto_reply') and decision['mode']=='auto':
-                    snapshot.update(incoming_sender=incoming['incoming_sender'],subscription_contact=incoming.get('subscription_contact',''),previous_turn=previous)
-                else:
-                    decision.pop('auto_reply',None)
-                snapshot['rule_decision']=decision
-                self.store.update(task['id'], {'analyzing'}, {'project_id': project_id})
-                self.store.finish_analysis(task['id'], answer, snapshot)
-            except Conflict:
-                pass  # Dismissed while analyzing: never bring the task back.
-            except Exception as exc:
+                return False
+            key = self.store.sender_key(task)
+            analyzer = self.analyzer
+            # Analyzer.active_model is per task and must remain independently cancellable.
+            if type(analyzer) is Analyzer and any(a is analyzer for a, _ in self.analysis_jobs.values()):
+                analyzer = Analyzer(analyzer.model)
+
+            def run():
                 try:
-                    self.store.fail(task['id'], f'{type(exc).__name__}: {exc}')
-                except Conflict:
-                    pass
+                    self.analyze_one(task, analyzer)
+                finally:
+                    with self.action_lock:
+                        self.analysis_jobs.pop(task['id'])
+                        self.busy_senders.remove(key)
+                    self.wake.set()
+
+            thread = threading.Thread(target=run, daemon=True, name='analysis-'+task['id'][:8])
+            self.analysis_jobs[task['id']] = (analyzer, thread)
+            self.busy_senders.add(key)
+            try:
+                thread.start()
+            except RuntimeError:
+                self.analysis_jobs.pop(task['id'])
+                self.busy_senders.remove(key)
+                self.store.fail(task['id'], '分析线程启动失败，请重试')
+                return False
+            return True
+
+    def analyze_one(self, task, analyzer):
+        try:
+            if task['source'] == 'live' and is_acknowledgement(task['text']):
+                self.store.resolve(task['id'], task['version'], '确认或结束语，无需生成回复')
+                return
+            if task['source'] == 'live' and system_message_category(task):
+                self.store.dismiss(task['id'], task['version'])
+                return
+            cfg = self.config.get()
+            rules=cfg['action_rules']
+            revision=rule_fingerprint(rules)
+            incoming=task['snapshot']
+            fresh=(task['version']==1 and task['source']=='live' and incoming.get('incoming_sender')
+                   and incoming.get('incoming_revision')==revision and auto_reply.monitored(cfg,task))
+            previous=None
+            if fresh and any(r['continuous'] and auto_reply.permits(r,task) and
+                             (not r['keywords'] or not all(k.casefold() in task['text'].casefold() for k in r['keywords'])) for r in rules):
+                previous=auto_reply.previous_turn(self.store,task,rules,revision)
+                if previous:task['previous_turn']=previous
+            decision=self.rule_planner(task,cfg['action_rules'],cfg['projects'],self.store.context(task),model_name=cfg.get('model',''))
+            if decision['mode'] in {'auto','ignore'}:
+                try:
+                    account=self.account_cache.get(cfg['profile'],fresh=True)
+                    active_profile=account.get('corp_id','')+':'+account.get('user_id','')
+                    if not account.get('user_id') or active_profile!=task['profile']:raise ValueError('账号不一致')
+                except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):
+                    decision.update(mode='manual',reason='无法核对规则所属账号，保留人工确认')
+            if rule_fingerprint(self.config.get()['action_rules'])!=decision['revision']:
+                decision.update(mode='manual',reason='规则已变化，保留人工确认')
+            if decision['mode']=='ignore':
+                self.store.update(task['id'],{'queued'},dict(status='dismissed',error=decision['reason'],snapshot=json.dumps(dict(rule_decision=decision),ensure_ascii=False)),task['version'])
+                return
+            if decision['mode']=='auto' and task['project_id'] and task['project_id']!=decision['project_id']:
+                decision.update(mode='manual',reason='手动选择的项目与自动规则不同，保留人工确认')
+            if fresh and decision['mode']=='auto':
+                for rule in rules:
+                    if ([rule['id']]==decision['rule_ids'] and auto_reply.permits(rule,task)
+                            and decision.get('match_evidence') and not decision.get('prepare_required')):
+                        decision.update(auto_reply=True,handoff=rule['handoff'])
+                        break
+            project_id=decision['project_id'] if decision['mode']=='auto' else task['project_id']
+            task = self.store.start_analysis(task['id'], project_id)
+            cfg['_auto_rule']=decision if decision['mode']=='auto' else None
+            cfg['_action_rule']=decision if decision.get('instructions') else None
+            account = self.identity
+            if task['source'] == 'sample':
+                try:
+                    account = self.account_cache.get(cfg['profile']) if task['profile'] else {}
+                except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                    account = {}
+            memory_profile = account.get('corp_id', '')+':'+account.get('user_id', '')
+            eligible = account.get('user_id') and task['profile'] in (account.get('corp_id'), memory_profile)
+            cfg['reply_style'] = self.reply_style(task,cfg,account)
+            cfg['chat_knowledge'] = []
+            cfg['_knowledge_lookup'] = (lambda query, complex_question=False: self.chat_knowledge.context(memory_profile,query,complex_question=complex_question)) if cfg.get('knowledge_share') and eligible else None
+            context=self.store.context(task)
+            if previous and previous['rule'] not in decision.get('rule_ids',[]):previous=None
+            if previous and decision.get('auto_reply'):
+                context.append(dict(previous_turn=previous))
+            result = analyzer.analyze(task, cfg, context)
+            if result is None:
+                self.store.needs_project(task['id'])
+                return
+            project_id, answer, snapshot = result
+            if cfg.get('_action_rule') or cfg.get('_auto_rule'):project_id=decision.get('project_id','')
+            if rule_fingerprint(self.config.get()['action_rules'])!=decision['revision']:
+                decision.update(mode='manual',reason='分析期间规则已变化，保留人工确认')
+            plan=answer.get('action_plan') or {}
+            if plan and (decision.get('no_rule_match') or decision.get('prepare_required')) and rule_fingerprint(self.config.get()['action_rules'])==decision['revision']:
+                decision=plan_default_action(task,decision,plan,cfg['projects'],snapshot.get('conversation_context',{}),model_name=cfg.get('model',''))
+                if decision.get('default_action'):
+                    project_id=decision['project_id'];plan['workflow']=decision
+            if plan and task['source']=='sample' and rule_fingerprint(self.config.get()['action_rules'])==decision['revision']:
+                decision=trial_decision(task,decision,plan,snapshot.get('trial_mode'),project_id,cfg['projects'])
+                if decision.get('trial'):
+                    project_id=decision['project_id']
+                    plan['workflow']=decision
+            if (decision.get('auto_reply') and decision['mode']=='auto' and plan.get('missing')
+                    and decision.get('capability')=='context' and not previous):
+                decision['clarify_only']=True
+                plan.update(original_missing=plan['missing'],missing=[],goal='只向提问者追问必要的非敏感信息')
+            decision['auto_pending']=decision['mode']=='auto' and bool(plan.get('goal')) and not plan.get('missing')
+            if decision['mode']=='auto' and decision.get('capability')=='external':
+                decision.update(auto_pending=False,mode='manual',reason='业务工具尚未接入，需人工处理')
+            if decision['mode']=='auto' and not decision['auto_pending']:
+                decision.update(mode='manual',reason='规则命中，但处理目标不完整，需人工确认')
+            if decision.get('auto_reply') and decision['mode']=='auto':
+                snapshot.update(incoming_sender=incoming['incoming_sender'],subscription_contact=incoming.get('subscription_contact',''),previous_turn=previous)
+            else:
+                decision.pop('auto_reply',None)
+            if incoming.get('incoming_sender'):
+                snapshot['incoming_sender'] = incoming['incoming_sender']
+            snapshot['rule_decision']=decision
+            self.store.update(task['id'], {'analyzing'}, {'project_id': project_id})
+            self.store.finish_analysis(task['id'], answer, snapshot)
+        except Conflict:
+            pass  # Dismissed while analyzing: never bring the task back.
+        except Exception as exc:
+            try:
+                self.store.fail(task['id'], f'{type(exc).__name__}: {exc}')
+            except Conflict:
+                pass
 
     def bind_action_rules(self, data):
         from .config import validate_config
@@ -551,7 +593,10 @@ class Service:
     def dispatch_auto_action(self):
         for _ in range(MAX_ACTIONS):
             if self.stop_event.is_set():return
-            task=self.store.next_auto_action()
+            with self.action_lock:
+                if len(self.action_jobs) >= MAX_ACTIONS:
+                    return
+                task=self.store.next_auto_action(self.busy_senders)
             if not task:return
             try:
                 self.start_action(task['id'],task['version'],task['project_id'],automatic=True)
@@ -570,6 +615,9 @@ class Service:
             if task_id in self.action_jobs:raise ActionBusy('这条待办正在处理，请勿重复启动')
             if len(self.action_jobs)>=MAX_ACTIONS:raise ActionBusy(f'已有 {MAX_ACTIONS} 条待办并行处理，请稍后重试')
             task=self.store.get(task_id)
+            sender_key = self.store.sender_key(task)
+            if sender_key in self.busy_senders:
+                raise ActionBusy('该用户的上一条消息正在处理，请稍后重试')
             if task['version']!=version or task['status'] not in {'action_ready','action_failed','action_blocked','action_replied','action_done'}:raise Conflict('任务已变化，请刷新')
             if task['status']=='action_done' and not followup:raise Conflict('请填写讨论内容')
             if followup:
@@ -657,13 +705,16 @@ class Service:
                     except Conflict:pass
                 finally:
                     with self.action_lock:
+                        self.busy_senders.remove(sender_key)
                         self.action_jobs.pop(task_id,None)
                     self.wake.set()
             thread=threading.Thread(target=execute,daemon=True,name='action-'+task_id[:8])
+            self.busy_senders.add(sender_key)
             self.action_jobs[task_id]=(runner,thread)
             try:
                 thread.start()
             except RuntimeError:
+                self.busy_senders.remove(sender_key)
                 self.action_jobs.pop(task_id,None)
                 self.store.fail_action(task_id,task['version'],'处理线程启动失败，请重试')
                 raise
@@ -800,14 +851,13 @@ class Service:
         self.stop_event.set()
         self.wake.set()
         with self.action_lock:
-            jobs=list(self.action_jobs.values())
+            jobs=list(self.action_jobs.values()) + list(self.analysis_jobs.values())
         for runner,thread in jobs:
-            runner.cancel()
+            if hasattr(runner, "cancel"):
+                runner.cancel()
         deadline=time.monotonic()+3
         for runner,thread in jobs:
             thread.join(timeout=max(0,deadline-time.monotonic()))
-        if hasattr(self.analyzer, 'cancel'):
-            self.analyzer.cancel()
         with self.listener_lock:
             if self.retry_timer:
                 self.retry_timer.cancel()

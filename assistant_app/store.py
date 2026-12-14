@@ -98,19 +98,44 @@ class Store:
                 ) WHERE position=1
             ) ORDER BY created DESC, rowid DESC''')]
 
-    def next_auto_action(self):
+    _AUTO = """status='action_ready' AND (source='live' OR
+        (source='sample' AND json_extract(snapshot,'$.rule_decision.trial')=1))
+        AND json_extract(snapshot,'$.rule_decision.auto_pending')=1"""
+
+    @staticmethod
+    def sender_key(task):
+        if task['source'] != 'live':
+            return ('sample', task['id'])
+        sender = task['snapshot'].get('incoming_sender')
+        if sender:
+            return ('sender', task['profile'], sender)
+        return ('legacy', task['profile'], task['target'], task['sender'])
+
+    def next_auto_action(self, busy=()):
         with self.db() as db:
-            row=db.execute("SELECT * FROM tasks WHERE status='action_ready' AND (source='live' OR (source='sample' AND json_extract(snapshot,'$.rule_decision.trial')=1)) AND json_extract(snapshot,'$.rule_decision.auto_pending')=1 ORDER BY created LIMIT 1").fetchone()
-            return self.unpack(row) if row else None
+            for row in db.execute(f"""SELECT * FROM tasks WHERE {self._AUTO}
+                    ORDER BY source!='live',created,rowid"""):
+                task = self.unpack(row)
+                if self.sender_key(task) not in busy:
+                    return task
 
     def reply_work_pending(self):
         with self.db() as db:
-            return db.execute("SELECT 1 FROM tasks WHERE status IN ('queued','analyzing') LIMIT 1").fetchone() is not None
+            return db.execute(f"""SELECT 1 FROM tasks WHERE status IN
+                ('queued','analyzing','action_running') OR ({self._AUTO}) LIMIT 1""").fetchone() is not None
 
-    def next_queued(self):
+    def next_queued(self, busy=()):
+        # A pending action keeps its sender reserved even when all action slots are full.
+        blocked = set(busy)
         with self.db() as db:
-            row = db.execute("SELECT * FROM tasks WHERE status='queued' ORDER BY created LIMIT 1").fetchone()
-            return self.unpack(row) if row else None
+            for row in db.execute(f"""SELECT * FROM tasks WHERE status='queued' OR ({self._AUTO})
+                    ORDER BY status='queued',source!='live',created,rowid"""):
+                task = self.unpack(row)
+                key = self.sender_key(task)
+                if task['status'] == 'action_ready':
+                    blocked.add(key)
+                elif key not in blocked:
+                    return task
 
     def context(self, task):
         with self.db() as db:
