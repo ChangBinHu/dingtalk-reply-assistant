@@ -514,6 +514,31 @@ class Service:
             incoming=task['snapshot']
             fresh=(task['version']==1 and task['source']=='live' and incoming.get('incoming_sender')
                    and incoming.get('incoming_revision')==revision and auto_reply.monitored(cfg,task))
+            preview=None
+            if task['source']=='sample' and task['profile'] and rules:
+                # Only the pure matcher sees a hypothetical private chat. No sender or delivery target.
+                probe=dict(task,source='live',target='')
+                grant=op_approval.private_grant(probe,rules) if op_approval.order(task['text']) else None
+                if grant:
+                    title='模拟核查上线单 '+op_approval.order(task['text'])
+                    plan=dict(title=title,goal=title,missing=[],keywords=[])
+                    decision=trial_decision(task,dict(revision=revision,rule_ids=[]),plan,'tools','',cfg['projects'])
+                    decision['auto_pending']=True
+                    plan['workflow']=decision
+                    preview=dict(name=grant['name'],reply=grant.get('op_reply',False),operation='order')
+                    task=self.store.start_analysis(task['id'],'')
+                    self.store.finish_analysis(task['id'],dict(summary=title,action_plan=plan),
+                        dict(trial_mode='tools',rule_decision=decision,rule_preview=preview))
+                    return
+                match=self.rule_planner(probe,rules,cfg['projects'],self.store.context(task),model_name=cfg.get('model',''))
+                ids=match.get('rule_ids',[])
+                preview=dict(name='、'.join(r['name'] for r in rules if r['id'] in ids) or match['reason'],
+                             reply=bool(match.get('question_rule') or any(r['id'] in ids and r.get('auto_reply') for r in rules)))
+                if match['mode']=='ignore':
+                    task=self.store.start_analysis(task['id'],'')
+                    self.store.finish_analysis(task['id'],dict(summary='模拟命中忽略规则，不处理或回复',needs_reply=False,reply=''),
+                                               dict(rule_preview=dict(preview,reply=False)))
+                    return
             approval=op_approval.private_workflow(task,cfg) if fresh else None
             if approval:
                 task=self.store.start_analysis(task['id'],'')
@@ -574,6 +599,10 @@ class Service:
                 self.store.needs_project(task['id'])
                 return
             project_id, answer, snapshot = result
+            if preview:
+                snapshot['rule_preview']=preview
+                if (match.get('confirmed_write_request') or match['mode'] in AUTO_MODES) and snapshot.get('trial_mode')=='manual':
+                    snapshot['trial_mode']='tools'
             if cfg.get('_action_rule') or cfg.get('_auto_rule'):project_id=decision.get('project_id','')
             if rule_fingerprint(self.config.get()['action_rules'])!=decision['revision']:
                 decision.update(mode='manual',reason='分析期间规则已变化，保留人工确认')
@@ -734,6 +763,13 @@ class Service:
                 runner.related_page=lambda:self.related_page(task,cfg)
             def execute():
                 try:
+                    if automatic and task['source']=='sample' and task['snapshot'].get('rule_preview',{}).get('operation')=='order':
+                        if self.knowledge_profile(fresh=True)!=task['profile']:
+                            raise ValueError('试运行账号已变化')
+                        result=op_approval.preview(task,cfg,runner)
+                        result['trace']=runner.trace()
+                        self.store.finish_action(task_id,task['version'],result)
+                        return
                     active,source=task,project
                     if not automatic and task['source'] in ('sample','live') and (followup or task.get('discussion')):
                         active,source=runner.replan(task,project,cfg['projects'],cfg['action_rules'],cfg.get('model',''))
@@ -749,7 +785,7 @@ class Service:
                             current_account={}
                         runner.reply_style=self.reply_style(active,self.config.get(),current_account)
                     observations=[]
-                    if automatic and decision.get('op_approval'):
+                    if automatic and task['source']=='live' and decision.get('op_approval'):
                         result=op_approval.process(self,task,decision,runner)
                         result['business_operation']='op_approval'
                         result['trace']=runner.trace()
@@ -759,7 +795,7 @@ class Service:
                             return self.approval_reply(dict(task,action=result,draft=result['reply']),cfg)
                         self.store.finish_action(task_id,task['version'],result)
                         return
-                    if automatic and decision.get('clarify_only'):
+                    if automatic and task['source']=='live' and decision.get('clarify_only'):
                         result=auto_reply.clarify(active,cfg.get('model',''))
                         result=business_evidence.guard(active,result,[],Codex(cfg.get('model','')))
                     else:
@@ -807,7 +843,7 @@ class Service:
                     if hasattr(runner,'trace'):
                         runner.record('分析完成，仍需补充' if result.get('blocked') else '分析完成')
                         result['trace']=runner.trace()
-                    if automatic and decision.get('auto_reply'):
+                    if automatic and task['source']=='live' and decision.get('auto_reply'):
                         if hasattr(runner,'record'):runner.record('正在核验自动回复内容与会话')
                         self.automatic_reply(dict(task,action=result,draft=result.get('reply','')),cfg,observations)
                     else:

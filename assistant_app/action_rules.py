@@ -244,7 +244,8 @@ def revalidate(task,rules,projects,decision):
     if task.get('source')=='sample':
         plan=task['analysis']['action_plan']
         expected=trial_decision(task,{},plan,task['snapshot'].get('trial_mode'),task['project_id'],projects)
-        if not expected or any(decision.get(k)!=v for k,v in expected.items()) or decision.get('rule_ids'):
+        if (not expected or any(decision.get(k)!=v for k,v in expected.items())
+                or any(decision.get(k) for k in ('rule_ids','auto_reply','op_approval','op_reply','clarify_only','approval_rule','allow_patch'))):
             raise ValueError('试运行仅允许已核验的只读任务')
         return decision
     if decision.get('default_action'):

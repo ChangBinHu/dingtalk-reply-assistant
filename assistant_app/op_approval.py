@@ -1,5 +1,6 @@
 """One narrow write operation, separate from LLM tools and message sending."""
 import re
+from contextlib import contextmanager
 import tempfile
 import time
 
@@ -39,10 +40,8 @@ def private_workflow(task,cfg):
     rules=cfg['action_rules']
     revision=fingerprint(rules)
     if task['snapshot'].get('incoming_revision')!=revision:return
-    eligible=candidates(task,rules)
-    grants=[r for r in eligible if r.get('op_account')]
-    if len(grants)!=1 or not grants[0].get('op_all_private') or any(r['mode']!='auto' for r in eligible):return
-    rule=grants[0]
+    rule=private_grant(task,rules)
+    if not rule:return
     decision=dict(approval_rule=rule['id'],revision=revision)
     if not authorized(task,cfg,decision):return
     return dict(decision,mode='auto',rule_ids=[rule['id']],rule_names=[rule['name']],
@@ -51,6 +50,13 @@ def private_workflow(task,cfg):
                 reason='所有私聊已授权 OP 上线单审批，核验通过后提交一次',
                 instructions='核对原消息、账号、单号、待审批节点和手动执行方式，不执行发布。',
                 completion='仅回读确认通过后才可回复。状态不明时转人工，不重试。')
+
+
+def private_grant(task,rules):
+    eligible=candidates(task,rules)
+    grants=[r for r in eligible if r.get('op_account')]
+    if len(grants)==1 and grants[0].get('op_all_private') and all(r['mode']=='auto' for r in eligible):
+        return grants[0]
 
 
 def field(body,name):
@@ -65,7 +71,7 @@ class ApprovalStatus(ValueError):
         self.code=code
 
 
-def execute(session,number,reserve,account,preflight=None):
+def inspect_order(session,number,account,preflight=None):
     url=PREFIX+number
     def read():
         body=browser.extract(session.call('browser_snapshot',{}),url,refs=True)
@@ -110,8 +116,13 @@ def execute(session,number,reserve,account,preflight=None):
         raise ValueError('未找到唯一的待审批操作')
     if preflight:preflight()
     if read()[0]!=before:raise ValueError('工单页面已变化')
+    return read,before,buttons[0]
+
+
+def execute(session,number,reserve,account,preflight=None):
+    read,before,button=inspect_order(session,number,account,preflight)
     reserve()
-    session.call('browser_click',dict(target=buttons[0]))
+    session.call('browser_click',dict(target=button))
     for _ in range(4):
         time.sleep(1)
         after,status=read()
@@ -154,16 +165,11 @@ def process(service,task,decision,runner):
     try:
         number,account=check()
         runner.record('正在核对 OP 账号、工单和执行方式…')
-        args=[browser.node(),str(browser.CLI),'--extension','--session-name','钉小助',
-              *browser.network_args(PREFIX+number,service.config.get()['browser_pages']),'--timeout-navigation','20000']
-        with browser.LOCK,tempfile.TemporaryDirectory() as directory:
-            with browser.Session(args+['--output-dir',directory],directory,lambda:runner.cancelled) as session:
-                url=PREFIX+number
-                browser.check_page(session.call('browser_tabs',dict(action='new',url=url)),url)
-                if execute(session,number,reserve,account,preflight):
-                    with service.store.db() as db:
-                        db.execute('UPDATE op_attempts SET verified=1 WHERE number=?',(number,))
-                    return dict(blocked=False,summary=f'上线单 {number} 审批通过，已回读工单状态',reply='done' if decision.get('op_reply') else f'上线单 {number} 审批已通过。')
+        with order_page(number,service.config.get()['browser_pages'],runner) as session:
+            if execute(session,number,reserve,account,preflight):
+                with service.store.db() as db:
+                    db.execute('UPDATE op_attempts SET verified=1 WHERE number=?',(number,))
+                return dict(blocked=False,summary=f'上线单 {number} 审批通过，已回读工单状态',reply='done' if decision.get('op_reply') else f'上线单 {number} 审批已通过。')
     except Exception as exc:
         if not attempted:
             reason=str(exc) if isinstance(exc,ValueError) else '连接或校验失败'
@@ -174,3 +180,38 @@ def process(service,task,decision,runner):
                 return dict(blocked=False,summary=reason,feedback=code,reply='这个工单已经审批通过了。')
             return dict(blocked=True,summary='未提交审批，'+reason,feedback=code,reply='')
     return dict(blocked=True,feedback='unknown',summary='已尝试审批，结果未知，请在 OP 核实，禁止自动重试',reply='')
+
+
+@contextmanager
+def order_page(number,pages,runner):
+    url=PREFIX+number
+    args=[browser.node(),str(browser.CLI),'--extension','--session-name','钉小助',
+          *browser.network_args(url,pages),'--timeout-navigation','20000']
+    with browser.LOCK,tempfile.TemporaryDirectory() as directory:
+        with browser.Session(args+['--output-dir',directory],directory,lambda:runner.cancelled) as session:
+            browser.check_page(session.call('browser_tabs',dict(action='new',url=url)),url)
+            yield session
+
+
+def preview(task,cfg,runner):
+    if task['source']!='sample':raise ValueError('仅适用于试运行')
+    rule=private_grant(dict(task,source='live',target=''),cfg['action_rules'])
+    number=order(task['text'])
+    if not rule or not number:raise ValueError('模拟规则或工单已变化')
+    runner.record('只读核对 OP 账号、工单和执行方式…')
+    try:
+        if browser.target(task['text'],cfg['browser_pages'])!=PREFIX+number:
+            raise ValueError('未授权访问工单页面')
+        with order_page(number,cfg['browser_pages'],runner) as session:
+            inspect_order(session,number,rule['op_account'])
+        return dict(blocked=False,summary=f'模拟结果 · {number} 待审批，页面核验通过',
+                    findings='真实私聊还需核对最新消息和重复提交记录。满足条件才会尝试审批，回读成功后才能确认通过。',
+                    reply='（仅在回读确认通过后）done' if rule.get('op_reply') else '（仅在回读确认通过后）工单已审批通过。')
+    except ApprovalStatus as exc:
+        if exc.code=='already':
+            return dict(blocked=False,summary=f'模拟结果 · {number} 已审批，不重复操作',reply='这个工单已经审批通过了。')
+        reason=str(exc)
+    except (ValueError,OSError,RuntimeError,TimeoutError,browser.BrowserError) as exc:
+        reason=str(exc) if isinstance(exc,ValueError) else '无法连接工单页面'
+    return dict(blocked=True,summary='模拟结果 · 无法确认可审批，转人工核查',findings=reason,
+                reply='这张上线单的审批状态还没核实，麻烦确认下工单详情。')

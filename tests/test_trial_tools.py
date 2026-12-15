@@ -25,7 +25,7 @@ class TrialToolsTests(unittest.TestCase):
         d=trial_decision(task,base,plan,'tools','wrong',[])
         self.assertEqual(d['project_id'],'')
         self.assertEqual(revalidate(task,[],[],d)['capability'],'context')
-        for change in [dict(capability='patch'),dict(project_id='wrong'),dict(instructions='改写')]:
+        for change in [dict(auto_reply=True),dict(op_approval=True),dict(capability='patch'),dict(project_id='wrong'),dict(instructions='改写')]:
             with self.assertRaises(ValueError):revalidate(task,[],[],dict(d,**change))
         self.assertEqual(trial_decision(task,base,plan,'manual','',[]),base)
         self.assertEqual(trial_decision(task,base,dict(plan,missing=['版本']),'tools','',[]),base)

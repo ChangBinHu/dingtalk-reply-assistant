@@ -64,7 +64,9 @@ function renderDetail() {
   const head=el('div','detail-header'), title=el('div'); title.append(el('h2','',t.sender),el('small','',(t.source==='sample'?'本地试运行 · 不会发送':t.kind==='group'?'群提醒':'私聊')+' · '+time(t.created))); head.append(title,badge(t.status));
   const body=el('div','detail-body'); body.append(section('原始问题',el('div','original',t.text)));
   const decision=t.snapshot?.rule_decision;
-  if(decision)body.append(el('p','notice','处理规则：'+({auto:'自动处理',answer:'自动应答',ignore:'直接忽略',manual:'人工确认'}[decision.mode]||'人工确认')+' · '+decision.reason));
+  const preview=t.source==='sample'&&t.snapshot?.rule_preview;
+  if(preview)body.append(el('p','notice','私聊模拟 · '+preview.name+' · '+(preview.reply?'可模拟自动回复，实际发送仍需校验':'无自动回复授权')+'。仅只读核查，不提交审批或发送消息。'));
+  else if(decision)body.append(el('p','notice','处理规则：'+({auto:'自动处理',answer:'自动应答',ignore:'直接忽略',manual:'人工确认'}[decision.mode]||'人工确认')+' · '+decision.reason));
   const delivery=t.snapshot?.automatic_delivery;
   if(t.status==='action_replied'&&delivery?.send_uuid&&delivery.send_uuid===t.reply_history?.at(-1)?.send_uuid)
     body.append(el('p','notice',delivery.kind==='clarification'?'已自动追问 · 等待补充':'已自动回复已核实的部分 · 待办保留'));
@@ -109,7 +111,7 @@ function renderDetail() {
   }
   for(const sent of t.reply_history||[])body.append(section('已发送的回复 · '+time(sent.at),el('pre','reply-preview',sent.text)));
   if(t.draft) {
-    const area=el('div','draft-area'); area.append(el('div','section-label','回复草稿 · 可修改后发送'));
+    const area=el('div','draft-area'); area.append(el('div','section-label',t.source==='sample'?'预计回复 · 仅预览，不发送':'回复草稿 · 可修改后发送'));
     const input=el('textarea'); input.id='draft-input'; input.value=t.draft; input.setAttribute('aria-label','回复草稿'); input.disabled=!['review','action_done','action_blocked'].includes(t.status); input.oninput=()=>dirty=true; area.append(input);
     const actions=el('div','actions');
     if(['review','action_done','action_blocked'].includes(t.status)) {
@@ -321,12 +323,12 @@ function renderAction(t,body) {
   if(!trial&&t.status==='action_ready'&&t.snapshot?.rule_decision?.auto_pending)box.append(el('p','notice',(t.snapshot.rule_decision.preparation_only?'条件待确认，已安排自动分析方案':t.snapshot.rule_decision.default_action?'未命中规则，已自动选择处理能力':'已明确命中自动处理规则')+'，等待空闲后执行；开始前仍会核对规则和账号。'));
   if(plan.workflow?.preparation_only&&!t.action?.selected_operations)box.append(el('p','notice','仅自动分析并准备方案：'+plan.workflow.preparation_reason+'；未执行原业务操作。'));
   if(plan.workflow?.op_approval&&plan.execution_mode==='auto')box.append(el('p','notice','本轮已授权自动审批 OP 上线单，不执行发布。'+(plan.workflow.op_reply?'回读确认通过后回复 done，受阻时反馈原因。':'仅保留回复草稿。')));
-  else if(!op&&!trial&&plan.execution_mode==='auto')box.append(el('p','muted',(plan.workflow?.preparation_only?'本次自动分析并准备方案 · ':plan.workflow?.default_action?'本次未命中规则，自动选择能力并启动 · ':'本次由规则自动启动 · ')+(plan.allow_patch?'可生成修复补丁':'仅检查，不生成补丁')));
+  else if(!trial&&plan.execution_mode==='auto')box.append(el('p','muted',(plan.workflow?.preparation_only?'本次自动分析并准备方案 · ':plan.workflow?.default_action?'本次未命中规则，自动选择能力并启动 · ':'本次由规则自动启动 · ')+(plan.allow_patch?'可生成修复补丁':'仅检查，不生成补丁')));
   box.append(el('h3','','待办 · '+(plan.title||'处理任务')));
   if(!trial&&t.status==='action_ready'&&!t.snapshot?.rule_decision?.auto_pending)box.append(el('p','muted','点击开始处理后按配置步骤核对资料并展示结果。补丁不会自动应用，消息不会自动发送，也不会上线。'));
   const details=el('details','task-plan');
   details.append(el('summary','','处理详情 · 原始目标、步骤和完成标准'),el('h4','','原始目标'),el('pre','',plan.goal||'待补充'));
-  if(plan.workflow?.operations?.length)details.append(el('p','muted','已选择能力：'+plan.workflow.operations.map(op=>({context:trial?'本机 Codex 只读工具':'聊天知识与本机只读工具',local:'本地资料',inspect:'代码检查',patch:'补丁建议'}[op.capability]||op.capability)+(op.project_id?' · '+(state.config.projects.find(p=>p.id===op.project_id)?.name||op.project_id):'')).join('；')));
+  if(plan.workflow?.operations?.length)details.append(el('p','muted','已选择能力：'+plan.workflow.operations.map(op=>({context:t.snapshot?.rule_preview?.operation==='order'?'浏览器只读核查':trial?'本机 Codex 只读工具':'聊天知识与本机只读工具',local:'本地资料',inspect:'代码检查',patch:'补丁建议'}[op.capability]||op.capability)+(op.project_id?' · '+(state.config.projects.find(p=>p.id===op.project_id)?.name||op.project_id):'')).join('；')));
   if(plan.workflow?.instructions)details.append(el('h4','','处理步骤'),el('pre','',plan.workflow.instructions),el('h4','','完成标准'),el('pre','',plan.workflow.completion));
   if(['action_ready','action_failed','action_blocked','action_replied','action_done'].includes(t.status))details.append(chromeReview(plan.goal||''));
   box.append(details);
@@ -349,7 +351,7 @@ function renderAction(t,body) {
   if(result.tool_calls?.length){
     box.append(el('h4','','MCP 实际调用记录'));
     for(const call of result.tool_calls)box.append(el('p','',call.server+' / '+call.tool+' · '+(call.success?'成功':'失败或被拒绝')+(call.elapsed_ms==null?'':' · '+(call.elapsed_ms/1000).toFixed(2)+' 秒')));
-  }else if(trial&&result.summary)box.append(el('p','muted','本次未记录到 MCP 工具调用。'));
+  }else if(trial&&result.summary&&t.snapshot?.rule_preview?.operation!=='order')box.append(el('p','muted','本次未记录到 MCP 工具调用。'));
   if(result.summary) {
     box.append(el('h3','',result.summary),el('p','analysis-text',result.findings||''));
     if(result.handling_plan?.length){box.append(el('h4','','建议处理方案'));const steps=el('ol');for(const step of result.handling_plan)steps.append(el('li','',step));box.append(steps);}
