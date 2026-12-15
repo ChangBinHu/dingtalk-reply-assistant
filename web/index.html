@@ -38,7 +38,7 @@
         <div class="panel-head"><h2>复用本机 Codex</h2><button id="capability-refresh" class="secondary">刷新本机能力</button></div>
         <p>工具与 Skills 在本机 Codex 中统一配置。钉小助每次处理待办时重新读取，不需要复制安装命令、密钥或维护第二份连接。</p>
         <p id="local-codex-source" class="muted"></p>
-        <p class="notice">自动核查允许声明只读的工具，并兼容经核验的查询（如 YApi 接口、Ship 环境与配置键名）。不按工具名称猜测权限。写操作不自动执行。请只使用可信服务，只读标注不是远程系统的权限沙箱。审批、发布、发送消息仍不开放自动执行。</p>
+        <p class="notice">自动核查允许声明只读的工具，并兼容经核验的查询（如 YApi 接口、Ship 环境与配置键名）。不按工具名称猜测权限。工具调用仅限只读核查。请只使用可信服务，只读标注不是远程系统的权限沙箱。业务写入和自动回复需要在保存规则时独立授权。</p>
         <p class="muted">普通消息分析保持隔离。待办复用用户 Skills 与直接配置的 MCP；不继承 shell、插件执行、通知钩子和免确认写权限，桌面应用专属浏览器不能保证继承。依赖这些功能的步骤会受限。连接状态以实际任务调用为准。</p>
         <div id="capability-list"></div>
       </section>
@@ -94,7 +94,7 @@
         <p id="memory-status" class="muted"></p><div class="actions"><button id="memory-sync" class="secondary">检查最新回复</button><button id="memory-clear" class="danger">清空全部记忆</button></div><details id="memory-samples-details"><summary>查看学习样本（可删除）</summary><div id="memory-samples"></div></details>
       </section>
       <section class="settings-card"><div class="panel-head"><div><h2>资料来源</h2><p>根据名称、业务描述及关键词自动匹配；不明确时交给你选择。</p></div><button id="add-project" class="secondary small">＋ 添加资料来源</button></div><div id="projects"></div></section>
-      <section class="settings-card"><div class="panel-head"><div><h2>事项处理规则</h2><p>命中忽略规则直接忽略，其他命中按规则处理；未命中的待办自动选择能力处理。业务操作需确认时先只读核查。单独命中免审核沟通规则时，可自动追问必要信息。红色 * 为必填项。</p></div><button type="button" id="manage-sops" class="secondary small">管理 SOP</button><button id="add-action-rule" class="secondary small">＋ 添加规则</button></div><p class="muted">按适用场景理解消息，判断不明确时先准备处理方案与草稿。免审核自动回复也可留空关键词，须明确符合适用场景。填写时作为额外限制，留空不代表匹配全部消息。能力默认自动选择，仅使用已接入的能力和资料。规则绑定保存时的钉钉账号；每条规则须明确处理步骤和完成标准；资料与代码按需选择。业务工具尚未接入时转人工，不自动审批、应用补丁或上线。发送前会重新核对规则和账号。</p><div id="action-rules"></div><p id="no-action-rules" class="muted">尚未配置规则，已识别的待办将自动选择能力并开始处理；外部操作仍需确认。</p><div class="actions"><button id="save-action-rules" class="primary">保存配置</button></div></section>
+      <section class="settings-card"><div class="panel-head"><div><h2>事项处理规则</h2><p>自动处理可执行已授权的读写操作。自动应答只查询并回复。人工确认由你决定是否执行和发送。直接忽略不处理、不回复。红色 * 为必填项。</p></div><button type="button" id="manage-sops" class="secondary small">管理 SOP</button><button id="add-action-rule" class="secondary small">＋ 添加规则</button></div><p class="muted">按适用场景理解消息，判断不明确时先准备处理方案与草稿。免审核自动回复也可留空关键词，须明确符合适用场景。填写时作为额外限制，留空不代表匹配全部消息。能力默认自动选择，仅使用已接入的能力和资料。规则绑定保存时的钉钉账号；每条规则须明确处理步骤和完成标准；资料与代码按需选择。保存时统一确认读取范围、业务写入和自动回复。未接入的操作转人工，不自动应用补丁或上线。发送前会重新核对规则和账号。</p><div id="action-rules"></div><p id="no-action-rules" class="muted">尚未配置规则，已识别的待办将自动选择能力并开始处理；外部操作仍需确认。</p><div class="actions"><button id="save-action-rules" class="primary">保存配置</button></div></section>
       <section class="settings-card" id="contacts-card"><div class="panel-head"><div><h2>私聊联系人</h2><p>填写经过钉钉查询确认的 userId，可随时添加或移除。</p></div><button id="add-contact" class="secondary small">＋ 添加联系人</button></div><div id="contacts"></div><p id="no-contacts" class="muted">尚未配置联系人，私聊监听未启用。</p></section>
     </section>
   </main>

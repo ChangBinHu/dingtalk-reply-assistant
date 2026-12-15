@@ -48,3 +48,24 @@ class SemanticRulesTests(unittest.TestCase):
     def complete(self,*args):return dict(summary='完成',findings='核对退款要求',blocked=False,uncertainties=[],evidence=[],edits=[],suggested_checks=[])
    task=dict(text='检查退款',analysis=dict(action_plan=dict(goal='检查退款',missing=[],keywords=['退款'],workflow=d)),snapshot={})
    result=ActionRunner(RunnerModel()).run(task,[project]);self.assertFalse(result['blocked']);self.assertEqual(result['patch'],'');self.assertEqual(file.read_text(),'退款需要支付凭证。')
+
+class AnswerModeTests(unittest.TestCase):
+ def test_answer_can_read_and_reply_but_not_approve(self):
+  r=rule(mode='answer',capability='auto',project_id='',keywords=[])
+  validate_rules([r],[])
+  self.assertTrue(r['auto_reply'])
+  d=semantic_decide(message(),[r],[],model=Model([row()]))
+  self.assertEqual(d['mode'],'answer')
+  revalidate(message(),[r],[],d)
+  for changes in [dict(mode='auto'),dict(op_approval=True),dict(operations=[dict(capability='patch',project_id='p')])]:
+   with self.assertRaises(ValueError):revalidate(message(),[r],[dict(id='p')],dict(d,**changes))
+  d=semantic_decide(message(),[r],[],model=Model([dict(row(),business_write=True,question_match=True)]))
+  self.assertNotIn('approval_rule',d)
+  self.assertTrue(d['prepare_required'])
+  for extra in [dict(op_account='test'),dict(capability='patch',project_id='p'),dict(capability='external')]:
+   with self.assertRaises(ValueError):validate_rules([dict(r,**extra)],[dict(id='p')])
+
+ def test_manual_and_ignore_never_grant_writes_or_replies(self):
+  for mode in ['manual','ignore']:
+   for changes in [dict(auto_reply=True),dict(op_account='test')]:
+    with self.assertRaises(ValueError):validate_rules([rule(mode=mode,capability='auto',project_id='',**changes)],[])

@@ -88,7 +88,7 @@ def check_page(text,url):
         raise BrowserError('页面发生跳转或地址无法核对，请确认 Chrome 登录状态和授权地址')
 
 
-def extract(text,url):
+def extract(text,url,*,refs=False):
     check_page(text,url)
     match = re.search(r'^### Snapshot\n```yaml\n(.+?)\n```', text, re.S|re.M)
     if not match:
@@ -98,10 +98,19 @@ def extract(text,url):
         raise BrowserError('请先在 Chrome 登录目标系统后重试')
     if SENSITIVE.search(content) or re.search(r'(?i)(?:cookie|token|sessionid|signature)\s*[:=]|bearer\s+\S+',content):
         raise BrowserError('页面含疑似凭据，未交给模型')
+    if refs:return match[1]
     return re.sub(r' *\[ref=e\d+\]', '',content)
 
 
 def excerpt(content,goal):
+    if '管控单ID' in content and '发单审批' in content:
+        # The approval history is several tables away from the identifier.
+        rows=content.splitlines()
+        keep=set()
+        for i,line in enumerate(rows):
+            if re.search(r'管控单ID|发单人|创建时间|发单审批|研发复核|审批通过|已审批|待审批|审批拒绝|变更状态|执行成功|执行失败|容器-上线单',line):
+                keep.update(range(i,min(i+3,len(rows))))
+        return '\n'.join(rows[i][:300] for i in sorted(keep))[:12000]
     # Prefer matching record cells over adjacent, unrelated admin records.
     keys=set(re.findall(r'[a-zA-Z][a-zA-Z0-9_-]{4,}',re.sub(r'https://\S+', '',goal)))
     cells=list(re.finditer(r'(?m)^ *- cell ["\']([^"\'\n]+)["\']',content))
@@ -181,7 +190,47 @@ class Session:
         return text
 
 
-def review(url=None,cancelled=lambda:False,*,credential=None):
+def interact(session,url,term,pages,cancelled,record):
+    from .browser_lookup import lookup
+    def step(page,kind,ref='',value=''):
+        if cancelled():raise BrowserError('浏览器核查已取消')
+        if kind=='open':
+            check_page(session.call('browser_tabs',dict(action='new',url=page)),page)
+        else:
+            # A redirect or stale control invalidates the previous selection.
+            current=extract(session.call('browser_snapshot',{}),page,refs=True)
+            if current!=step.last or current.count('[ref='+ref+']')!=1:
+                raise BrowserError('页面或控件已变化，停止本次核查')
+            if cancelled():raise BrowserError('浏览器核查已取消')
+            if kind=='type':
+                session.call('browser_type',dict(target=ref,text=value,submit=False))
+            elif kind=='click':
+                session.call('browser_click',dict(target=ref))
+            else:raise BrowserError('不允许的浏览器操作')
+        time.sleep(1.6 if kind=='open' else .8)
+        step.last=extract(session.call('browser_snapshot',{}),page,refs=True)
+        return step.last
+    return lookup(url,term,pages,step,record)
+
+
+OP_DETAIL=re.compile(r'https://op\.yukework\.com/static/odin/index\.html#/cm/order/detail/(CM[0-9]{5,16})')
+
+
+def allowed_origins(url):
+    origin=urlsplit(url).scheme+'://'+urlsplit(url).netloc
+    if OP_DETAIL.fullmatch(url):
+        return origin+';https://cgw.op.yukework.com'
+    return origin
+
+
+def network_args(url,browser_pages):
+    # SOP lookup pages restrict which records to open, not their subresources.
+    if browser_pages==['*']:
+        return []
+    return ['--allowed-origins',allowed_origins(url)]
+
+
+def review(url=None,cancelled=lambda:False,*,credential=None,term='',pages=(),record=None,browser_pages=()):
     if url is not None and safe_url(url)!=url:raise BrowserError('网页地址无效或可能包含凭据')
     if not status()['installed']:raise BrowserError('请先安装 Node.js 和 Playwright MCP')
     if not LOCK.acquire(False):raise BrowserError('另一项浏览器核查正在进行，请稍后重试')
@@ -189,12 +238,15 @@ def review(url=None,cancelled=lambda:False,*,credential=None):
         with tempfile.TemporaryDirectory(prefix='ding-browser-') as directory:
             args=[node(),str(CLI),'--extension','--background','--session-name','钉小助',
                   '--timeout-navigation','20000','--output-dir',directory]
-            if url:args.extend(['--allowed-origins',urlsplit(url).scheme+'://'+urlsplit(url).netloc])
+            if url and OP_DETAIL.fullmatch(url):term=''
+            if term:args.remove('--background')
+            if url:args.extend(network_args(url,browser_pages))
             with Session(args,directory,cancelled,credential) as session:
                 if cancelled():raise BrowserError('浏览器核查已取消')
                 if url is None:
                     session.call('browser_tabs',{'action':'list'})
                     return 'Chrome 已连接'
+                if term:return interact(session,url,term,pages,cancelled,record)
                 check_page(session.call('browser_tabs',{'action':'new','url':url}),url)
                 time.sleep(1.5)
                 if cancelled():raise BrowserError('浏览器核查已取消')
@@ -203,7 +255,17 @@ def review(url=None,cancelled=lambda:False,*,credential=None):
                 except BrowserError as exc:
                     if cancelled() or '超时' not in str(exc):raise
                     snapshot=session.call('browser_snapshot',{})
-                return extract(snapshot,url)
+                body=extract(snapshot,url)
+                op=OP_DETAIL.fullmatch(url)
+                if op:
+                    for delay in (1,2,3):
+                        if op[1] in body and 'Network Error' not in body:break
+                        if cancelled():raise BrowserError('浏览器核查已取消')
+                        time.sleep(delay)
+                        body=extract(session.call('browser_snapshot',{}),url)
+                    if op[1] not in body or 'Network Error' in body:
+                        raise BrowserError('OP 工单详情未加载，无法核实审批状态')
+                return body
     except (OSError,KeyError,TypeError,json.JSONDecodeError):
         raise BrowserError('无法读取 Playwright MCP 响应，请检查安装和连接') from None
     finally:

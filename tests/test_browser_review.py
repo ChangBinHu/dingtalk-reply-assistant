@@ -67,3 +67,20 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(target('http://admin.example.org',['*']),'http://admin.example.org/')
         for text in ['https://u:p@admin.example.com/',URL+'?token=secret',URL+'?%74oken=abc','http://127.0.0.1/','file:///etc/',URL+' https://other.org/']:
             self.assertIsNone(target(text,['*']))
+
+    def test_network_scope_is_independent_of_sop_lookup_pages(self):
+        with patch('assistant_app.browser_review.status',return_value={'installed':True}),patch('assistant_app.browser_review.Session') as client,patch('assistant_app.browser_review.interact',return_value='ok'),patch('assistant_app.browser_review.time.sleep'):
+            client.return_value.__enter__.return_value.call.return_value=PAGE
+            for scope in ([],[URL],['*']):
+                for term in ('','ConfigA'):
+                    review(URL,browser_pages=scope,term=term,pages=[URL])
+                    args=client.call_args.args[0]
+                    if scope==['*']:
+                        self.assertNotIn('--allowed-origins',args)
+                    else:
+                        self.assertEqual(args[args.index('--allowed-origins')+1],'https://admin.example.com')
+
+    def test_wildcard_still_rejects_top_level_redirect(self):
+        with patch('assistant_app.browser_review.status',return_value={'installed':True}),patch('assistant_app.browser_review.Session') as client:
+            client.return_value.__enter__.return_value.call.return_value=PAGE.replace(URL,'https://other.example.com/')
+            with self.assertRaises(BrowserError):review(URL,browser_pages=['*'])

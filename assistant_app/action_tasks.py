@@ -244,6 +244,8 @@ class ActionRunner:
                     combined['uncertainties'].append('联合汇总未完成（'+failure_category(exc)+'）')
                     combined.update(blocked=blocked or bool(combined['reply']),summary='部分核查结果 · '+'；'.join(r['summary'][:500] for r in usable),
                                     reply=('目前只核实了部分信息，完整结论还需要确认。'+combined['reply'][:1800]) if combined['reply'] else '')
+            if combined['blocked'] and all(r.get('failed') or r.get('feedback') for r in results):
+                combined['feedback']='failed'
             return combined
         capability=workflow.get('capability','patch')
         if capability=='external':raise ValueError('业务工具尚未接入，需人工处理')
@@ -300,7 +302,18 @@ class ActionRunner:
         if page:
             self.record('正在只读核查网页…')
             try:
-                browser=dict(url=page,snapshot=excerpt(review(page,lambda:self.cancelled),plan['goal']),
+                from .browser_lookup import lookup_term
+                entrances=(task.get('sop_reference') or {}).get('entrances','').splitlines()
+                term=lookup_term(task['text']) if entrances==[page] and hasattr(self,'lookup_pages') else ''
+                if term:
+                    snapshot=review(page,lambda:self.cancelled,browser_pages=self.browser_pages,term=term,pages=self.lookup_pages,record=self.record)
+                else:
+                    snapshot=excerpt(review(page,lambda:self.cancelled,browser_pages=self.browser_pages),plan['goal'])
+                from .auto_reply import page_failure
+                page_issue=page_failure(snapshot)
+                if page_issue:
+                    raise BrowserError('无权限' if page_issue=='denied' else '页面加载失败')
+                browser=dict(url=page,snapshot=snapshot,
                              tool='Playwright MCP browser_snapshot',success=True,
                              observed_at=datetime.now().astimezone().isoformat(timespec='seconds'))
             except BrowserError as exc:
@@ -471,6 +484,8 @@ class ActionRunner:
         if len(patch)>120000:raise ValueError('修复补丁过大，请缩小处理范围')
         checks.append('已核对资料；未执行外部写操作、应用补丁或运行项目测试。')
         reply=('已检查相关代码，生成了一份待审阅的修复建议，尚未应用或验证运行效果。' if patch else '已检查相关代码，检查结果已整理，尚未执行运行验证。')
-        return dict(blocked=result['blocked'],summary=result['summary'],findings=result['findings'],
+        from .auto_reply import page_failure
+        feedback=(page_failure(browser['error']) or 'page') if 'error' in browser else ''
+        return dict(blocked=result['blocked'],summary=result['summary'],findings=result['findings'],feedback=feedback,
             uncertainties=result['uncertainties'],evidence=refs,suggested_checks=result['suggested_checks'],handling_plan=handling_plan,preparation_only=bool(workflow.get('preparation_only')),
             fallback_reply=not draft.strip(),tool_calls=calls,patch=patch,files=files,checks=checks,reply=draft.strip() or ((reply if capability in {'inspect','patch'} else '已按规则整理核对结果，未执行外部操作。') if not result['blocked'] else ''),project_name=project['name'] if project else '聊天上下文与知识库',execution_mode=plan.get('execution_mode','manual'),allow_patch=plan.get('allow_patch',True))

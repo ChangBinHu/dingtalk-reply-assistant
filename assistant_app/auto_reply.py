@@ -6,10 +6,11 @@ from datetime import datetime
 
 from .analysis import Codex, object_schema
 from .reply_state import reply_resolution
+from .action_rules import AUTO_MODES
 
 
 def permits(rule, task):
-    if not (rule.get('auto_reply') is True and rule['enabled'] and rule['mode']=='auto'
+    if not (rule.get('auto_reply') is True and rule['enabled'] and rule['mode'] in AUTO_MODES
             and rule['description'].strip() and task['source']=='live' and task['target']
             and rule['account'] and rule['account']==task['profile']
             and rule['kind'] in ('all',task['kind'])
@@ -73,6 +74,38 @@ def clarify(task,model):
     return dict(clarification=True,blocked=not question,reply=question,summary='需要补充查询条件',
                 findings='未执行查询，仅澄清查询条件',uncertainties=[] if question else missing,
                 patch='',files=[],checks=[],tool_calls=[],execution_mode='auto',allow_patch=False)
+
+
+# Only host-defined statuses can use these messages. Never quote diagnostics,
+# model-generated drafts, identifiers or links in an automatic failure notice.
+FEEDBACK={
+    'failed':'这次没能处理完成，需要人工核实一下。',
+    'page':'页面暂时没能加载完整，还没核实到结果。',
+    'denied':'这边没有所需的访问权限，暂时没法核实。',
+    'unverified':'这边还没核实到结果，需要人工确认一下。',
+    'pending':'这项操作需要人工确认，我这边还没执行。',
+    'unknown':'已尝试提交，结果还没确认，请先核实状态，避免重复操作。',
+}
+
+
+def failure_notice(result):
+    if result.get('blocked') is not True:return ''
+    code=result.get('feedback')
+    if code in FEEDBACK:return FEEDBACK[code]
+    if result.get('failed'):return FEEDBACK['failed']
+    calls=result.get('tool_calls') or []
+    if calls and all(c.get('success') is False for c in calls):
+        return FEEDBACK['failed']
+    return ''
+
+
+def page_failure(text):
+    # Read observable error banners, not the model's interpretation of a page.
+    if re.search(r'(?im)^\s*(?:- )?(?:(?:alert|heading|text|generic):? )?["「]?(?:无权限|没有访问权限|权限不足|无权访问|access denied|403 forbidden)[」"。！!\s]*(?:\[ref=\w+\])?$',text):
+        return 'denied'
+    if re.search(r'Network Error|页面加载失败|ERR_(?:BLOCKED|CONNECTION|TIMED_OUT)',text,re.I):
+        return 'page'
+    return ''
 
 
 QUESTIONS={

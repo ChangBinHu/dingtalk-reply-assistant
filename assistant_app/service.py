@@ -11,9 +11,9 @@ from .memory import Memory, classify_reply
 from .dingtalk import own_open_id, recent_reply_messages
 
 from .analysis import Analyzer, Codex, MAX_CODEX_CALLS
-from . import auto_reply, sop, business_evidence
+from . import auto_reply, sop, business_evidence, op_approval
 from .action_tasks import ActionRunner
-from .action_rules import trial_decision, decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
+from .action_rules import AUTO_MODES, trial_decision, decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
 import json
 from .style_summary import StyleSummary
 from .style_history import StyleHistory
@@ -514,13 +514,21 @@ class Service:
             incoming=task['snapshot']
             fresh=(task['version']==1 and task['source']=='live' and incoming.get('incoming_sender')
                    and incoming.get('incoming_revision')==revision and auto_reply.monitored(cfg,task))
+            approval=op_approval.private_workflow(task,cfg) if fresh else None
+            if approval:
+                task=self.store.start_analysis(task['id'],'')
+                title='审批 OP 上线单 '+op_approval.order(task['text'])
+                plan=dict(title=title,goal=title,missing=[],keywords=[],workflow=approval)
+                self.store.finish_analysis(task['id'],dict(summary=title,action_plan=plan),
+                                           dict(incoming,rule_decision=approval))
+                return
             previous=None
             if fresh and any(r['continuous'] and auto_reply.permits(r,task) and
                              (not r['keywords'] or not all(k.casefold() in task['text'].casefold() for k in r['keywords'])) for r in rules):
                 previous=auto_reply.previous_turn(self.store,task,rules,revision)
                 if previous:task['previous_turn']=previous
             decision=self.rule_planner(task,cfg['action_rules'],cfg['projects'],self.store.context(task),model_name=cfg.get('model',''))
-            if decision['mode'] in {'auto','ignore'}:
+            if decision['mode'] in AUTO_MODES or decision['mode']=='ignore':
                 try:
                     account=self.account_cache.get(cfg['profile'],fresh=True)
                     active_profile=account.get('corp_id','')+':'+account.get('user_id','')
@@ -532,17 +540,17 @@ class Service:
             if decision['mode']=='ignore':
                 self.store.update(task['id'],{'queued'},dict(status='dismissed',error=decision['reason'],snapshot=json.dumps(dict(rule_decision=decision),ensure_ascii=False)),task['version'])
                 return
-            if decision['mode']=='auto' and task['project_id'] and task['project_id']!=decision['project_id']:
+            if decision['mode'] in AUTO_MODES and task['project_id'] and task['project_id']!=decision['project_id']:
                 decision.update(mode='manual',reason='手动选择的项目与自动规则不同，保留人工确认')
-            if fresh and decision['mode']=='auto':
+            if fresh and decision['mode'] in AUTO_MODES:
                 for rule in rules:
                     if ([rule['id']]==decision['rule_ids'] and auto_reply.permits(rule,task)
                             and decision.get('match_evidence') and not decision.get('prepare_required')):
                         decision.update(auto_reply=True,handoff=rule['handoff'])
                         break
-            project_id=decision['project_id'] if decision['mode']=='auto' else task['project_id']
+            project_id=decision['project_id'] if decision['mode'] in AUTO_MODES else task['project_id']
             task = self.store.start_analysis(task['id'], project_id)
-            cfg['_auto_rule']=decision if decision['mode']=='auto' else None
+            cfg['_auto_rule']=decision if decision['mode'] in AUTO_MODES else None
             cfg['_action_rule']=decision if decision.get('instructions') or decision.get('question_rule') else None
             account = self.identity
             if task['source'] == 'sample':
@@ -577,6 +585,22 @@ class Service:
                 decision=plan_default_action(task,decision,plan,cfg['projects'],snapshot.get('conversation_context',{}),model_name=cfg.get('model',''))
                 if decision.get('default_action'):
                     project_id=decision['project_id'];plan['workflow']=decision
+            if decision.get('approval_rule'):
+                if (fresh and not previous and decision.get('preparation_only')
+                        and not any(r.get('op_all_private') and r['id']==decision['approval_rule'] for r in rules)
+                        and op_approval.authorized(dict(task,snapshot=incoming),cfg,decision)):
+                    rule=next(r for r in rules if r['id']==decision['approval_rule'])
+                    plan['goal']='核实 OP 上线单并按独立授权审批一次'
+                    decision.update(op_approval=True,op_reply=rule.get("op_reply",False),default_action=False,preparation_only=False,
+                        prepare_required=False,rule_ids=[rule['id']],rule_names=[rule['name']],
+                        instructions='核对 OP 账号、工单编号、待审批节点和手动执行方式。仅自动审批，不执行发布。',
+                        completion='回读审批结果，仅保留草稿。状态不明时转人工，不重试。',
+                        reason='已授权 OP 上线单审批，核验通过后提交一次')
+                    decision.pop('preparation_reason',None)
+                    decision.pop('question_rule',None)
+                    snapshot['subscription_contact']=incoming.get('subscription_contact','')
+                else:
+                    decision.pop('approval_rule',None)
             if fresh and decision.get('preparation_only') and decision.get('question_rule'):
                 for rule in rules:
                     if rule['id']==decision['question_rule'] and auto_reply.permits(rule,task):
@@ -586,16 +610,16 @@ class Service:
                 if decision.get('trial'):
                     project_id=decision['project_id']
                     plan['workflow']=decision
-            if (decision.get('auto_reply') and decision['mode']=='auto' and plan.get('missing')
+            if (decision.get('auto_reply') and decision['mode'] in AUTO_MODES and plan.get('missing')
                     and decision.get('capability')=='context' and not previous):
                 decision['clarify_only']=True
                 plan.update(original_missing=plan['missing'],missing=[],goal='只向提问者追问必要的非敏感信息')
-            decision['auto_pending']=decision['mode']=='auto' and bool(plan.get('goal')) and not plan.get('missing')
-            if decision['mode']=='auto' and decision.get('capability')=='external':
+            decision['auto_pending']=decision['mode'] in AUTO_MODES and bool(plan.get('goal')) and not plan.get('missing')
+            if decision['mode'] in AUTO_MODES and decision.get('capability')=='external':
                 decision.update(auto_pending=False,mode='manual',reason='业务工具尚未接入，需人工处理')
-            if decision['mode']=='auto' and not decision['auto_pending']:
+            if decision['mode'] in AUTO_MODES and not decision['auto_pending']:
                 decision.update(mode='manual',reason='规则命中，但处理目标不完整，需人工确认')
-            if decision.get('auto_reply') and decision['mode']=='auto':
+            if decision.get('auto_reply') and decision['mode'] in AUTO_MODES:
                 snapshot.update(incoming_sender=incoming['incoming_sender'],subscription_contact=incoming.get('subscription_contact',''),previous_turn=previous)
             else:
                 decision.pop('auto_reply',None)
@@ -669,7 +693,7 @@ class Service:
             decision=task['snapshot'].get('rule_decision') or {}
             if automatic:
                 current=revalidate(dict(task,previous_turn=task['snapshot'].get('previous_turn')),cfg['action_rules'],cfg['projects'],decision)
-                if not decision.get('auto_pending') or current['mode']!='auto' or current['revision']!=decision.get('revision') or current['project_id']!=project_id:
+                if not decision.get('auto_pending') or current['mode'] not in AUTO_MODES or current['revision']!=decision.get('revision') or current['project_id']!=project_id:
                     raise Conflict('自动规则已变化')
             plan=dict(task['analysis'].get('action_plan') or {})
             workflow=current if automatic else plan.get('workflow') or {}
@@ -725,6 +749,16 @@ class Service:
                             current_account={}
                         runner.reply_style=self.reply_style(active,self.config.get(),current_account)
                     observations=[]
+                    if automatic and decision.get('op_approval'):
+                        result=op_approval.process(self,task,decision,runner)
+                        result['business_operation']='op_approval'
+                        result['trace']=runner.trace()
+                        notice=auto_reply.failure_notice(result)
+                        if decision.get('op_reply') and (not result['blocked'] or notice):
+                            if notice:result['reply']=notice
+                            return self.approval_reply(dict(task,action=result,draft=result['reply']),cfg)
+                        self.store.finish_action(task_id,task['version'],result)
+                        return
                     if automatic and decision.get('clarify_only'):
                         result=auto_reply.clarify(active,cfg.get('model',''))
                         result=business_evidence.guard(active,result,[],Codex(cfg.get('model','')))
@@ -748,8 +782,18 @@ class Service:
                                 hints=reference['doc'].get('entrances','').splitlines()
                                 if hints:
                                     runner.related_page=lambda:self.related_page(task,cfg,hints)
+                                    pages=runner.browser_pages
+                                    runner.lookup_pages=self.store.verified_pages(scope) if pages==['*'] else pages
                         request = dict(active,sop_reference=reference['doc']) if reference else active
-                        result=runner.run(request,source,cfg.get('model',''))
+                        try:
+                            result=runner.run(request,source,cfg.get('model',''))
+                        except (OSError,RuntimeError,subprocess.TimeoutExpired) as exc:
+                            if (not automatic or not decision.get('auto_reply') or plan.get('allow_patch')
+                                    or runner.cancelled or self.stop_event.is_set() or isinstance(exc,Conflict)):
+                                raise
+                            reason='denied' if isinstance(exc,PermissionError) else 'failed'
+                            result=dict(blocked=True,failed=True,feedback=reason,summary='核查失败，待人工确认',
+                                        reply='',checks=[],uncertainties=[])
                         observations=getattr(runner,'observations',[])
                         verifier=Codex(cfg.get('model',''))
                         runner.active=verifier
@@ -815,13 +859,57 @@ class Service:
         if any(current[k]!=cfg[k] for k in ('profile','browser_pages','knowledge_share')):return None
         if hints:
             pages=cfg['browser_pages']
-            if len(hints)==1 and (hints[0] in pages or (pages==['*'] and hints[0] in self.store.verified_pages(task['profile']))):
+            if len(hints)==1 and (hints[0] in pages or (pages==['*'] and sop.entrances(hints[0])==hints)):
                 return hints[0]
             return None
         rows=[r['text'] for r in self.store.context(task)]
         if cfg.get('knowledge_share'):
             rows.extend(self.chat_knowledge.page_sources(task['profile']))
         return historical_page(task['text'],rows,cfg['browser_pages'],self.store.verified_pages(task['profile']))
+
+    def latest_unanswered(self,task):
+        own=own_open_id(task['profile'],task['profile'].rsplit(':',1)[-1])
+        link=self.conversation_cache.get(task,fresh=True)
+        cid=parse_qs(urlsplit(link['url']).query).get('openConversationId',[''])[0]
+        messages=recent_reply_messages(task)
+        if task['snapshot']['rule_decision'].get('op_approval'):
+            mid=task['event_key'].rsplit(':',1)[-1]
+            if not any(m.get('conversationId')==cid and m.get('messageId')==mid
+                       and (m.get('text') or '').strip()==task['text'].strip() for m in messages):
+                return False
+        return auto_reply.check_latest(task,messages,own,cid)
+
+    def approval_reply(self,task,cfg):
+        decision=task['snapshot']['rule_decision']
+        try:
+            number,_=op_approval.authorized(task,cfg,decision)
+            result=task['action']
+            code=result.get('feedback')
+            if code=='already' and not result['blocked']:
+                expected='这个工单已经审批通过了。'
+            elif result['blocked']:
+                expected=auto_reply.failure_notice(result)
+            else:
+                with self.store.db() as db:
+                    verified=db.execute('SELECT 1 FROM op_attempts WHERE number=? AND task=? AND verified=1',
+                                        (number,task['id'])).fetchone()
+                expected='done' if verified else ''
+            if not expected or task['draft']!=expected or not self.latest_unanswered(task):
+                raise ValueError('审批回执或会话未通过核验')
+            if self.knowledge_profile(fresh=True)!=task['profile']:raise ValueError('账号变化')
+            with self.config.lock:
+                if self.config.get()!=cfg or self.stop_event.is_set():raise ValueError('配置变化')
+                rules=cfg['action_rules']
+                revalidate(task,rules,cfg['projects'],decision)
+                rule=next(r for r in rules if r['id']==decision['approval_rule'])
+                if not rule.get('op_reply'):raise ValueError('未授权回执')
+                audit=dict(rule=rule['id'],sender=task['target'],revision=decision['revision'],
+                           kind='feedback' if result['blocked'] else 'op_approval',send_uuid=task['send_uuid'])
+                claimed=self.store.claim_automatic_reply(task,audit)
+        except Exception:
+            return self.store.finish_action(task['id'],task['version'],task['action'],
+                                            error='审批反馈或会话核验失败，未自动回复')
+        return self.deliver(claimed)
 
     def automatic_reply(self, task, cfg, observations=()):
         decision=task['snapshot']['rule_decision']
@@ -830,23 +918,31 @@ class Service:
             self.store.finish_action(task['id'],task['version'],task['action'],error=prefix+reason)
 
         result=task['action']
-        if (task['source']!='live' or type(result.get('blocked')) is not bool or result.get('failed') or
-                result.get('allow_patch') or result.get('fallback_reply') or
-                result.get('patch') or
-                task['analysis']['action_plan'].get('allow_patch') or not task['draft'].strip()):
+        if (task['source']!='live' or not decision.get('auto_reply') or type(result.get('blocked')) is not bool
+                or result.get('allow_patch') or result.get('patch') or task['analysis']['action_plan'].get('allow_patch')):
             return hold('结果不完整或需要审阅，未发送')
         try:
             business=bool(result.get('preparation_only') or decision.get('preparation_only'))
             ids=decision['rule_ids']
+            notice=auto_reply.failure_notice(result)
             if business:
-                if not (decision.get('question_rule') and decision.get('auto_reply') and
-                        decision.get('preparation_only') and result.get('blocked')):
-                    return hold('业务操作待确认，未独立匹配追问授权')
+                if not (decision.get('question_rule') and decision.get('preparation_only') and result.get('blocked')):
+                    return hold('业务操作待确认，未独立匹配沟通授权')
                 ids=[decision['question_rule']]
-                reply=auto_reply.business_question(task,cfg['model'])
-                if not reply:
-                    return hold('没有需要向对方追问的必要条件，业务操作待确认')
-                task=dict(task,draft=reply,business_question=True,action=dict(result,reply=reply,clarification=True))
+                if not notice:
+                    reply=auto_reply.business_question(task,cfg['model'])
+                    if reply:
+                        task=dict(task,draft=reply,business_question=True,action=dict(result,reply=reply,clarification=True))
+                    elif result.get('unverified_status') and auto_reply.successful_queries(result):
+                        notice=auto_reply.FEEDBACK['unverified']
+                    elif decision.get('confirmed_write_request'):
+                        notice=auto_reply.FEEDBACK['pending']
+                    else:
+                        return hold('没有需要向对方追问的必要条件，业务操作待确认')
+            elif notice:
+                pass
+            elif result.get('fallback_reply') or not task['draft'].strip():
+                return hold('结果不完整或需要审阅，未发送')
             elif result.get('unverified_status'):
                 return hold('业务结论缺少本轮证据，未发送')
             elif decision.get('clarify_only'):
@@ -862,15 +958,17 @@ class Service:
                         task['text'],reply,observations,Codex(cfg['model'])):
                     return hold('部分答复的业务结论缺少直接证据，未发送')
                 task=dict(task,draft=reply,action=dict(result,reply=reply))
-            scoped=auto_reply.progress_scope(task,cfg['action_rules'],decision['rule_ids'])
-            kind=auto_reply.safe_answer(dict(task,progress_scope=scoped),cfg['model'])
-            if not kind:
-                return hold('回复内容未通过独立核查，未发送')
+            if notice:
+                # The fixed notice is the entire outbound text. Never send a failed draft.
+                task=dict(task,draft=notice,action=dict(result,reply=notice))
+                kind='feedback'
+            else:
+                scoped=auto_reply.progress_scope(task,cfg['action_rules'],decision['rule_ids'])
+                kind=auto_reply.safe_answer(dict(task,progress_scope=scoped),cfg['model'])
+                if not kind:
+                    return hold('回复内容未通过独立核查，未发送')
             sender=task['snapshot']['incoming_sender']
-            own=own_open_id(task['profile'],task['profile'].rsplit(':',1)[-1])
-            link=self.conversation_cache.get(task,fresh=True)
-            cid=parse_qs(urlsplit(link['url']).query).get('openConversationId',[''])[0]
-            if not auto_reply.check_latest(task,recent_reply_messages(task),own,cid):
+            if not self.latest_unanswered(task):
                 return hold('无法确认原消息仍是最新且未回复，未发送')
             if self.knowledge_profile(fresh=True)!=task['profile']:
                 return hold('登录账号已变化，未发送')
@@ -882,7 +980,7 @@ class Service:
                 rule=next(r for r in rules if [r['id']]==ids)
                 if business:
                     from .action_rules import candidates
-                    if kind!='clarification' or rule not in candidates(dict(task,previous_turn=task['snapshot'].get('previous_turn')),rules):
+                    if kind not in ('clarification','feedback') or rule not in candidates(dict(task,previous_turn=task['snapshot'].get('previous_turn')),rules):
                         return hold('未能复核追问授权')
                 if not auto_reply.permits(rule,task) or not auto_reply.monitored(current,task):
                     return hold('规则已不适用，未发送')

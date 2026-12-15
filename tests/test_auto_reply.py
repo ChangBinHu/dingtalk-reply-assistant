@@ -311,3 +311,44 @@ class AutoReply(unittest.TestCase):
         d=semantic_decide(message(text='无需处理'),[opt(keywords=[])],[],model=m)
         self.assertEqual(d['mode'],'manual')
         self.assertFalse(m.calls)
+
+    def test_answer_mode_delivery_is_read_only(self):
+        self.start(mode='answer',auto_reply=False,continuous=False)
+        task=self.inbound()
+        self.assertEqual(task['status'],'sent')
+        self.assertEqual(task['snapshot']['rule_decision']['mode'],'answer')
+        self.assertFalse(task['analysis']['action_plan']['allow_patch'])
+        self.assertEqual(len(self.out),1)
+
+    def test_failure_feedback_uses_fixed_text_and_keeps_task(self):
+        self.start()
+        self.result.update(blocked=True,failed=True,reply='审批完成 secret=abc',findings='内部错误')
+        task=self.inbound()
+        self.assertEqual(task['status'],'action_replied')
+        self.assertEqual(self.out,['这次没能处理完成，需要人工核实一下。'])
+        self.assertEqual(task['snapshot']['automatic_delivery']['kind'],'feedback')
+        self.assertNotIn('secret',task['reply_history'][-1]['text'])
+
+    def test_runtime_failure_is_reported_without_raw_diagnostics(self):
+        self.start()
+        with patch('assistant_app.service.ActionRunner.run',side_effect=PermissionError('secret=abc')):
+            task=self.inbound()
+        self.assertEqual(task['status'],'action_replied')
+        self.assertEqual(self.out,['这边没有所需的访问权限，暂时没法核实。'])
+
+    def test_business_page_failure_needs_communication_permission(self):
+        self.start()
+        self.result.update(blocked=True,preparation_only=True,feedback='page',fallback_reply=True,reply='')
+        for grant in [False,True]:
+            self.s.rule_planner=lambda t,r,p,*a,**kw:semantic_decide(t,r,p,model=Model([
+                dict(row(match='yes'),question_match=grant,business_write=True)]))
+            t=self.inbound('event'+str(grant))
+            self.assertEqual(t['status'],'action_replied' if grant else 'action_blocked')
+        self.assertEqual(self.out,['页面暂时没能加载完整，还没核实到结果。'])
+
+    def test_stale_feedback_is_not_sent(self):
+        self.start()
+        self.result.update(blocked=True,feedback='page',reply='')
+        with patch.object(self.s,'latest_unanswered',return_value=False):
+            self.assertEqual(self.inbound()['status'],'action_blocked')
+        self.assertEqual(self.out,[])

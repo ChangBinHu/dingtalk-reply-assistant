@@ -65,3 +65,9 @@
 .sop-form textarea{min-height:0;line-height:1.6}
 .sop-item{padding:14px;border:1px solid var(--line);border-radius:10px}
 .sop-save{align-items:center;flex-wrap:wrap}
+.permission-review{padding-bottom:0;overflow-wrap:anywhere}
+.permission-row{border-top:1px solid var(--line);padding:16px 0;line-height:1.6}
+.permission-row p{margin:5px 0}
+.permission-row label{display:block;margin-top:10px}
+.permission-row label[hidden]{display:none}
+.permission-review>.actions{position:sticky;bottom:0;margin:0;padding:14px 0;background:white;border-top:1px solid var(--line)}

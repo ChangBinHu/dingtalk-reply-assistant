@@ -4,7 +4,8 @@ import json
 import re
 from .local_codex import routing_catalog
 
-MODES={'manual','ignore','auto'}
+AUTO_MODES={'auto','answer'}
+MODES={'manual','ignore'} | AUTO_MODES
 CAPABILITIES={'auto','context','local','inspect','patch','external'}
 
 
@@ -26,7 +27,17 @@ def validate_rules(rules,projects):
                     for x in recipients):
                 raise ValueError('请填写具体的进度汇总私聊 ID，最多 50 个')
             if not recipients:rule.pop('progress_recipients')
-        if not isinstance(rule,dict) or set(rule)-{'progress_recipients'}!=fields|options.keys():raise ValueError('处理规则字段不完整')
+        if isinstance(rule,dict) and ('op_all_private' in rule or 'op_reply' in rule):
+            if not rule.get('op_account') or any(type(rule.get(k,False)) is not bool for k in ('op_all_private','op_reply')):
+                raise ValueError('请明确配置 OP 审批授权及回执')
+        if isinstance(rule,dict) and 'op_account' in rule:
+            if (not isinstance(rule['op_account'],str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{2,64}',rule['op_account'])
+                    or rule.get('mode')!='auto' or rule.get('kind')!='private'
+                    or rule.get('capability') not in ('auto','context')
+                    or not isinstance(rule.get('target'),str) or '*' in rule['target']
+                    or (rule['target']!='' if rule.get('op_all_private') else not rule['target'].strip())):
+                raise ValueError('OP 审批请选择仅私聊、自动或聊天能力，填写 OP 登录名并指定会话 ID，或明确授权所有私聊并清空 ID')
+        if not isinstance(rule,dict) or set(rule)-{'progress_recipients','op_account','op_all_private','op_reply'}!=fields|options.keys():raise ValueError('处理规则字段不完整')
         if not isinstance(rule['id'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',rule['id']) or rule['id'] in ids:raise ValueError('规则ID无效或重复')
         ids.add(rule['id'])
         if type(rule['enabled']) is not bool or rule['mode'] not in MODES or rule['kind'] not in {'all','private','group'} or rule['capability'] not in CAPABILITIES:raise ValueError('规则类型或开关无效')
@@ -37,11 +48,15 @@ def validate_rules(rules,projects):
             values=rule[key]
             if not isinstance(values,list) or len(values)>20 or any(not isinstance(x,str) or not 2<=len(x.strip())<=80 or any(ord(c)<32 for c in x) for x in values):raise ValueError('规则关键词需为2～80字符，最多20项')
             rule[key]=list(dict.fromkeys(x.strip() for x in values))
-        if rule['auto_reply'] and rule['mode']!='auto':
+        if rule['mode']=='answer':
+            if rule['capability'] in ('patch','external'):
+                raise ValueError('自动应答只支持查询、资料和代码检查')
+            rule['auto_reply']=True
+        if rule['auto_reply'] and rule['mode'] not in AUTO_MODES:
             raise ValueError('免审核自动回复需要选择自动处理')
         if rule['continuous'] and not rule['auto_reply']:raise ValueError('连续对话需开启免审核自动回复')
         if rule['enabled'] and not rule['description'].strip():raise ValueError('启用规则前请填写适用场景；关键词可以留空')
-        if rule['mode']=='auto' and rule['enabled']:
+        if rule['mode'] in AUTO_MODES and rule['enabled']:
             if not rule['instructions'].strip() or not rule['completion'].strip():raise ValueError('自动处理必须填写处理步骤和完成标准')
             if rule['capability'] in {'local','inspect','patch'}:
                 project=project_map.get(rule['project_id'])
@@ -67,7 +82,7 @@ def decide(task,rules):
         if any(word.casefold() in text for word in rule['exclude']):continue
         matched.append(rule)
     if not matched:return dict(base,reason='未明确命中规则，保留人工确认')
-    signatures={(r['mode'],r['project_id'] if r['mode']=='auto' else '',r['capability'] if r['mode']!='ignore' else '',r['instructions'] if r['mode']!='ignore' else '',r['completion'] if r['mode']!='ignore' else '') for r in matched}
+    signatures={(r['mode'],r['project_id'] if r['mode'] in AUTO_MODES else '',r['capability'] if r['mode']!='ignore' else '',r['instructions'] if r['mode']!='ignore' else '',r['completion'] if r['mode']!='ignore' else '') for r in matched}
     audit=dict(rule_ids=[r['id'] for r in matched],rule_names=[r['name'] for r in matched])
     if len(signatures)!=1:return dict(base,**audit,reason='多条规则的行为、项目或权限冲突，交给人工确认')
     rule=matched[0]
@@ -90,6 +105,7 @@ def validate_operations(operations,rule,projects):
         if not isinstance(op,dict) or set(op)!={'capability','project_id'}:raise ValueError('处理能力格式错误')
         cap=op['capability'];pid=op['project_id']
         if not isinstance(cap,str) or not isinstance(pid,str) or cap not in {'context','local','inspect','patch'}:raise ValueError('所需业务工具未接入，转人工')
+        if rule.get('mode')=='answer' and cap=='patch':raise ValueError('自动应答不生成补丁')
         if rule['capability']!='auto' and cap!=rule['capability']:raise ValueError('模型超出规则允许的能力')
         if cap=='context':
             if pid:raise ValueError('聊天分析不应绑定项目')
@@ -135,6 +151,7 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name=''):
             '即使match为uncertain，question_match为true时也必须给出逐字原文证据。'
             'business_write表示原请求是否要求改变外部业务状态（审批、改配置、发布等）。仅询问操作方法、查询状态为false。'
             '逐条返回yes/no/uncertain；信息不足必须uncertain。yes的evidence必须逐字摘录当前消息中支持匹配的文字。'
+            'mode 为 answer 表示自动应答，只读查询并回复，只能选择 context、local、inspect。写入请求仍标记 business_write，不得声称已完成。'
             '忽略/人工规则也需判断场景。auto能力由你从context聊天上下文与已授权知识、local本地资料、inspect代码检查、patch补丁建议中选择，必要时组合最多3项。'
             '手动指定的能力不得扩大；需要资料时必须选择给定项目ID，不确定项目则uncertain。'
             '查询最新事实、进度、当前状态或明确要求外部查询时 live_query=true；普通问答为false。'
@@ -170,11 +187,14 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name=''):
                 and by_id[r['id']].get('question_match') is True
                 and isinstance(by_id[r['id']].get('evidence'),str)
                 and len(by_id[r['id']]['evidence'].strip())>=2 and by_id[r['id']]['evidence'] in task['text']]
-        if (len(grants)==1 and all(r['mode']=='auto' for r in applicable)
+        if (len(grants)==1 and all(r['mode'] in AUTO_MODES for r in applicable)
                 and sum(bool(r.get('auto_reply')) for r in applicable)==1):
             base['question_rule']=grants[0]['id']
-        if any(r['mode']=='auto' and x.get('business_write') is True for r,x in matched):
-            return dict(base,prepare_required=True,reason='业务操作需人工确认')
+        if any(r['mode'] in AUTO_MODES and x.get('business_write') is True for r,x in matched):
+            if len(matched)==1 and not uncertain and matched[0][0]['mode']=='auto' and matched[0][0].get('op_account'):
+                base['approval_rule']=matched[0][0]['id']
+            return dict(base,prepare_required=True,reason='业务操作需人工确认',
+                        confirmed_write_request=not uncertain and all(r['mode'] in AUTO_MODES for r,_ in matched))
         if uncertain:return dict(base,prepare_required=True,reason='适用场景不明确，交给人工确认')
         if not matched:return dict(base,no_rule_match=True,reason='未命中规则，待办将自动选择能力')
         signatures={(r.get('auto_reply',False),r.get('continuous',False),r.get('handoff',True),r['mode'],r['capability'],r['project_id'],r['instructions'],r['completion']) for r,_ in matched}
@@ -238,7 +258,10 @@ def revalidate(task,rules,projects,decision):
     if not ids or any(i not in eligible for i in ids):raise ValueError('规则已不适用')
     for key in ids:
         rule=eligible[key]
-        if rule['mode']!='auto':raise ValueError('规则不允许自动处理')
+        if rule['mode'] not in AUTO_MODES or rule['mode']!=decision.get('mode'):
+            raise ValueError('规则处理方式已变化')
+        if rule['mode']=='answer' and any(decision.get(k) for k in ('op_approval','approval_rule','op_reply')):
+            raise ValueError('自动应答不能执行审批')
         validate_operations(decision.get('operations'),rule,projects)
     return decision
 
