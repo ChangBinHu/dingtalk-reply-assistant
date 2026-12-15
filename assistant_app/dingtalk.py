@@ -58,6 +58,8 @@ def parse_event(raw, knowledge=False):
         sender = '未知联系人'
     message = dict(key=f'{target}:{message_id}', kind='group' if kind in (AT, GROUP_ALL) else 'private',
                 target=target, sender=sender, sender_id=body.get('senderOpenDingTalkId', ''), text=content[:16000], source='live')
+    if kind==AT and not knowledge and '@所有人' not in content and '@全体成员' not in content:
+        message['direct_mention']=True
     if knowledge:
         message['quoted']=body.get('quotedMessage')
         message['key']=message_id

@@ -331,7 +331,7 @@ class Service:
         if self.listen_enabled and self.bot_filter.is_bot(dict(msg, profile=profile)):
             return
         rules=self.config.get()['action_rules']
-        inbound=dict(incoming_sender=sender_id,subscription_contact=contact,incoming_revision=rule_fingerprint(rules))
+        inbound=dict(direct_mention=msg.get('direct_mention') is True,incoming_sender=sender_id,subscription_contact=contact,incoming_revision=rule_fingerprint(rules))
         task = self.store.ingest(dict(msg, profile=profile),inbound=inbound)
         if is_acknowledgement(msg['text']):
             if task['status'] in ACTIVE:
@@ -518,14 +518,15 @@ class Service:
             if task['source']=='sample' and task['profile'] and rules:
                 # Only the pure matcher sees a hypothetical private chat. No sender or delivery target.
                 probe=dict(task,source='live',target='')
-                grant=op_approval.private_grant(probe,rules) if op_approval.order(task['text']) else None
+                grant=op_approval.order_grant(probe,rules) if op_approval.link_number(task['text']) else None
                 if grant:
-                    title='模拟核查上线单 '+op_approval.order(task['text'])
+                    inquiry=op_approval.request_intent(task['text'],cfg)!='approve'
+                    title='模拟核查上线单 '+op_approval.link_number(task['text'])
                     plan=dict(title=title,goal=title,missing=[],keywords=[])
                     decision=trial_decision(task,dict(revision=revision,rule_ids=[]),plan,'tools','',cfg['projects'])
                     decision['auto_pending']=True
                     plan['workflow']=decision
-                    preview=dict(name=grant['name'],reply=grant.get('op_reply',False),operation='order')
+                    preview=dict(name=grant['name'],reply=not inquiry and grant.get('op_reply',False),operation='order',inquiry=inquiry)
                     task=self.store.start_analysis(task['id'],'')
                     self.store.finish_analysis(task['id'],dict(summary=title,action_plan=plan),
                         dict(trial_mode='tools',rule_decision=decision,rule_preview=preview))
@@ -539,10 +540,10 @@ class Service:
                     self.store.finish_analysis(task['id'],dict(summary='模拟命中忽略规则，不处理或回复',needs_reply=False,reply=''),
                                                dict(rule_preview=dict(preview,reply=False)))
                     return
-            approval=op_approval.private_workflow(task,cfg) if fresh else None
+            approval=op_approval.order_workflow(task,cfg) if fresh else None
             if approval:
                 task=self.store.start_analysis(task['id'],'')
-                title='审批 OP 上线单 '+op_approval.order(task['text'])
+                title=('只读核查上线单 ' if approval.get('op_inquiry') else '审批 OP 上线单 ')+op_approval.link_number(task['text'])
                 plan=dict(title=title,goal=title,missing=[],keywords=[],workflow=approval)
                 self.store.finish_analysis(task['id'],dict(summary=title,action_plan=plan),
                                            dict(incoming,rule_decision=approval))
@@ -763,9 +764,10 @@ class Service:
                 runner.related_page=lambda:self.related_page(task,cfg)
             def execute():
                 try:
-                    if automatic and task['source']=='sample' and task['snapshot'].get('rule_preview',{}).get('operation')=='order':
+                    if automatic and (decision.get('op_inquiry') or (task['source']=='sample'
+                            and task['snapshot'].get('rule_preview',{}).get('operation')=='order')):
                         if self.knowledge_profile(fresh=True)!=task['profile']:
-                            raise ValueError('试运行账号已变化')
+                            raise ValueError('核查账号已变化')
                         result=op_approval.preview(task,cfg,runner)
                         result['trace']=runner.trace()
                         self.store.finish_action(task_id,task['version'],result)
@@ -939,7 +941,7 @@ class Service:
                 revalidate(task,rules,cfg['projects'],decision)
                 rule=next(r for r in rules if r['id']==decision['approval_rule'])
                 if not rule.get('op_reply'):raise ValueError('未授权回执')
-                audit=dict(rule=rule['id'],sender=task['target'],revision=decision['revision'],
+                audit=dict(rule=rule['id'],sender=task['snapshot']['incoming_sender'],revision=decision['revision'],
                            kind='feedback' if result['blocked'] else 'op_approval',send_uuid=task['send_uuid'])
                 claimed=self.store.claim_automatic_reply(task,audit)
         except Exception:

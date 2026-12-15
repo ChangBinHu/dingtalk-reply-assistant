@@ -65,7 +65,7 @@ function renderDetail() {
   const body=el('div','detail-body'); body.append(section('原始问题',el('div','original',t.text)));
   const decision=t.snapshot?.rule_decision;
   const preview=t.source==='sample'&&t.snapshot?.rule_preview;
-  if(preview)body.append(el('p','notice','私聊模拟 · '+preview.name+' · '+(preview.reply?'可模拟自动回复，实际发送仍需校验':'无自动回复授权')+'。仅只读核查，不提交审批或发送消息。'));
+  if(preview)body.append(el('p','notice','私聊模拟 · '+preview.name+' · '+(preview.inquiry?'审批意图不明确，仅核查并生成草稿':preview.reply?'可模拟自动回复，实际发送仍需校验':'无自动回复授权')+'。仅只读核查，不提交审批或发送消息。'));
   else if(decision)body.append(el('p','notice','处理规则：'+({auto:'自动处理',answer:'自动应答',ignore:'直接忽略',manual:'人工确认'}[decision.mode]||'人工确认')+' · '+decision.reason));
   const delivery=t.snapshot?.automatic_delivery;
   if(t.status==='action_replied'&&delivery?.send_uuid&&delivery.send_uuid===t.reply_history?.at(-1)?.send_uuid)
@@ -506,7 +506,7 @@ function reviewRulePermissions(rules,projects,previous) {
     if(!r.enabled||!['auto','answer'].includes(r.mode)){
       card.append(el('p','muted',!r.enabled?'未启用，不执行操作':r.mode==='ignore'?'仅识别并忽略，不写入或回复':'转人工确认，不自动写入或回复'));
       if(!r.enabled&&r.mode==='auto'&&sameScope&&old?.op_account&&['auto','context'].includes(r.capability)){
-        for(const k of ['op_account','op_all_private','op_reply'])if(k in old)r[k]=old[k];
+        for(const k of ['op_account','op_all_private','op_reply','op_group_mentions'])if(k in old)r[k]=old[k];
       }else if(old?.op_account)card.append(el('p','notice','保存后撤销原审批授权。'));
       continue;
     }
@@ -515,7 +515,7 @@ function reviewRulePermissions(rules,projects,previous) {
     card.append(el('p','','读取 · '+read+(project?' · '+project.name:'')+(['context','auto'].includes(r.capability)&&state.config.browser_pages?.length?' · '+(state.config.browser_pages[0]==='*'?'允许任意网站':'已授权网页'):'')));
     const text=[r.name,r.description,r.instructions,r.completion].join(' ');
     const approval=/上线单|上线工单|线上工单|op\.yukework\.com/i.test(text)&&/审批|审核|复核/.test(text);
-    const eligible=r.mode==='auto'&&r.kind==='private'&&['auto','context'].includes(r.capability);
+    const eligible=r.mode==='auto'&&['private','group','all'].includes(r.kind)&&['auto','context'].includes(r.capability);
     const reply=el('p'),write=el('p');
     const general=r.auto_reply?'以你的身份自动回复原会话，含必要追问和失败反馈'+(r.continuous?'，10 分钟内支持连续追问':'')+(r.progress_recipients?.length?' · 进度汇总接收人 '+r.progress_recipients.join('、'):''):'仅保留草稿';
     reply.textContent='回复 · '+general;
@@ -523,7 +523,7 @@ function reviewRulePermissions(rules,projects,previous) {
     card.append(write,reply);
     if(!eligible||(!approval&&!old?.op_account)){
       if(old?.op_account)card.append(el('p','notice','当前范围或能力不支持审批，保存后撤销原授权。'));
-      else if(approval&&r.mode==='auto')card.append(el('p','muted','上线单审批仅适用于私聊，请选择自动或聊天能力。'));
+      else if(approval&&r.mode==='auto')card.append(el('p','muted','上线单审批请选择自动或聊天能力。'));
       continue;
     }
     const [label,choice]=field('业务写入权限','','select');
@@ -540,17 +540,18 @@ function reviewRulePermissions(rules,projects,previous) {
       write.textContent='写入 · '+(allow?'无需逐单确认，通过手动执行型 OP 上线单，不执行发布':'不修改业务数据');
       reply.textContent='回复 · '+(allow?(ack?'本次审批回读通过后回复 done，已审批或处理受阻时反馈状态':'审批仅保留草稿')+'。其他请求'+general:general);
       warning.hidden=!allow&&!old?.op_account;
-      warning.textContent=allow?(r.target?'仅限指定私聊':'所有监听中的私聊联系人均可触发')+'。仅核对固定指令、账号与工单字段，不评估代码风险或执行文字中的额外检查。':'保存后撤销原审批授权。';
+      warning.textContent=allow?(r.target?'仅限指定会话':scope)+(r.kind==='private'?'':'。群聊仅响应直接 @ 你的消息，群成员可触发审批，反馈将发到原群（开启回执时）')+'。核对明确审批请求、账号与工单字段，不评估代码风险或执行文字中的额外检查。':'保存后撤销原审批授权。';
     }
     choice.onchange=update;update();
     checks.push(()=>{
-      for(const k of ['op_account','op_all_private','op_reply'])delete r[k];
+      for(const k of ['op_account','op_all_private','op_reply','op_group_mentions'])delete r[k];
       if(choice.value==='none')return true;
       if(!/^[a-zA-Z0-9_.-]{2,64}$/.test(login.value.trim())){
         login.setCustomValidity('请填写正确的业务登录名');login.reportValidity();return false;
       }
       r.op_account=login.value.trim();
-      if(!r.target)r.op_all_private=true;
+      if(r.kind!=='private')r.op_group_mentions=true;
+      else if(!r.target)r.op_all_private=true;
       if(choice.value==='ack')r.op_reply=true;
       return true;
     });
