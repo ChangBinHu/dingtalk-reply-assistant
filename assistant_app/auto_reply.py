@@ -220,8 +220,18 @@ def check_latest(task, messages, own, cid):
     if not verified or reason or (task['kind']=='group' and task['target']!=cid):
         return False
     mid=task['event_key'].rsplit(':',1)[-1]
+    parts = task['snapshot'].get('batch', [])
+    if parts:
+        by_id = {m['messageId']:m for m in messages if m.get('conversationId')==cid}
+        for part in parts:
+            row = by_id.get(part['event_key'].rsplit(':',1)[-1])
+            if not row or row.get('senderId')!=task['snapshot']['incoming_sender']:
+                return False
+            if row.get('text') and row['text'].strip()!=part['text'].strip():
+                return False
+    original = parts[-1]['text'] if parts else task['text']
     latest=max((m for m in messages if m.get('conversationId')==cid),key=lambda m:m['createTime'])
     age=time.time()-datetime.strptime(latest['createTime'],'%Y-%m-%d %H:%M:%S').timestamp()
     return (latest['messageId']==mid and latest['senderId']==task['snapshot']['incoming_sender']
-            and (not latest.get('text') or latest['text'].strip()==task['text'].strip())
+            and (not latest.get('text') or latest['text'].strip()==original.strip())
             and 0<=age<=600)

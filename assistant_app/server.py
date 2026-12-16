@@ -87,10 +87,14 @@ def make_server(service, port=8765):
                                     'nearby': [{'text': m.get('text', '')} for m in (context.get('nearby') or [])[-1:]]}}
                         if t.get('status')=='action_running':
                             item['progress']=service.action_progress(t['id'])
+                        if t.get('status') in ('queued','analyzing','action_running'):
+                            item['scheduling'] = service.scheduling_status(t)
                         tasks.append(item)
                     self.respond(200, tasks)
                 elif path.startswith('/api/tasks/') and len(path.split('/')) == 4:
                     task=service.store.get(path.rsplit('/', 1)[1])
+                    if task['status'] in ('queued','analyzing','action_running'):
+                        task['scheduling'] = service.scheduling_status(task)
                     if task['status']=='action_running':
                         task['progress']=service.action_progress(task['id'])
                         task['trace']=service.action_trace(task['id'])

@@ -71,6 +71,12 @@ def fingerprint(rules):
     return hashlib.sha256(json.dumps(rules,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
 
 
+def keywords_match(task, keywords):
+    # Combining fragments must not manufacture a new keyword grant.
+    parts = task.get('snapshot',{}).get('batch') or [task]
+    return any(all(w.casefold() in part.get('text','').casefold() for w in keywords) for part in parts)
+
+
 def decide(task,rules):
     revision=fingerprint(rules)
     base=dict(mode='manual',rule_ids=[],rule_names=[],project_id='',capability='inspect',revision=revision,auto_pending=False)
@@ -80,7 +86,7 @@ def decide(task,rules):
         if not rule['enabled'] or not rule['account'] or rule['account']!=task.get('profile'):continue
         if rule['kind']!='all' and rule['kind']!=task.get('kind'):continue
         if rule['target'] and rule['target']!=task.get('target'):continue
-        if not rule['keywords'] or not all(word.casefold() in text for word in rule['keywords']):continue
+        if not rule['keywords'] or not keywords_match(task,rule['keywords']):continue
         if any(word.casefold() in text for word in rule['exclude']):continue
         matched.append(rule)
     if not matched:return dict(base,reason='未明确命中规则，保留人工确认')
@@ -96,7 +102,7 @@ def candidates(task,rules):
     text=task.get('text','').casefold()
     return [r for r in rules if r['enabled'] and r['account'] and r['account']==task.get('profile')
         and r['kind'] in ('all',task.get('kind')) and (not r['target'] or r['target']==task.get('target'))
-        and (all(w.casefold() in text for w in r['keywords']) or
+        and (keywords_match(task,r['keywords']) or
              (r.get('continuous') and r.get('auto_reply') and (task.get('previous_turn') or {}).get('rule')==r['id'])) and not any(w.casefold() in text for w in r['exclude'])]
 
 

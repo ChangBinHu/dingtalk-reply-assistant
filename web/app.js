@@ -11,6 +11,11 @@ async function api(path, body) {
   if(!response.ok) throw new Error(value.error || '请求失败'); return value;
 }
 function action(fn) { return async event => { const button = event.currentTarget; button.disabled = true; try { await fn(event); } catch(e) { toast(e.message); } finally { button.disabled = false; } }; }
+function taskBadge(task) {
+  const node=badge(task.status);
+  if(task.scheduling)node.textContent=task.scheduling;
+  return node;
+}
 function badge(status) { return el('span','badge '+status,labels[status] || status); }
 function time(value) { return new Date(value*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}); }
 function setView(next, updateRoute=true) {
@@ -49,7 +54,7 @@ function renderList() {
   const shown = tasks.filter(t=>filter==='all'||(filter==='sent'?(t.status==='sent'||t.reply_count>0):!['sent','dismissed','resolved'].includes(t.status)));
   $('task-list').replaceChildren(...shown.map(task=> {
     const button=el('button','task'+(selected===task.id?' selected':''));
-    const top=el('div','task-top'); top.append(el('span','task-name',task.sender),badge(task.status));
+    const top=el('div','task-top'); top.append(el('span','task-name',task.sender),taskBadge(task));
     const bottom=el('div','task-bottom'); bottom.append(el('span','',task.source==='sample'?'本地试运行':task.kind==='group'?'群提醒':'私聊'),el('span','',time(task.created)));
     button.append(top,el('div','task-text',task.text),bottom);
     button.onclick=action(async()=>{if(dirty&&!confirm('当前草稿尚未保存，切换后放弃修改？'))return; dirty=false; await selectTask(task.id);}); return button;
@@ -61,8 +66,13 @@ function section(label, content) { const node=el('div'); node.append(el('div','s
 function renderDetail() {
   if(!current)return;
   const t=current, detail=$('detail'); detail.replaceChildren();
-  const head=el('div','detail-header'), title=el('div'); title.append(el('h2','',t.sender),el('small','',(t.source==='sample'?'本地试运行 · 不会发送':t.kind==='group'?'群提醒':'私聊')+' · '+time(t.created))); head.append(title,badge(t.status));
-  const body=el('div','detail-body'); body.append(section('原始问题',el('div','original',t.text)));
+  const head=el('div','detail-header'), title=el('div'); title.append(el('h2','',t.sender),el('small','',(t.source==='sample'?'本地试运行 · 不会发送':t.kind==='group'?'群提醒':'私聊')+' · '+time(t.created))); head.append(title,taskBadge(t));
+  const body=el('div','detail-body'); const parts=t.snapshot?.batch;
+  if(parts?.length) {
+    const messages=el('div','original');
+    for(const part of parts)messages.append(el('div','',time(part.created)+'  '+part.text));
+    body.append(section('原始问题 · 已合并 '+parts.length+' 条连续消息',messages));
+  } else body.append(section('原始问题',el('div','original',t.text)));
   const decision=t.snapshot?.rule_decision;
   const preview=t.source==='sample'&&t.snapshot?.rule_preview;
   if(preview)body.append(el('p','notice','私聊模拟 · '+preview.name+' · '+(preview.inquiry?'审批意图不明确，仅核查并生成草稿':preview.reply?'可模拟自动回复，实际发送仍需校验':'无自动回复授权')+'。仅只读核查，不提交审批或发送消息。'));
@@ -77,7 +87,7 @@ function renderDetail() {
   if(t.error&&t.status!=='action_failed')body.append(el('div','notice',t.error));
   if(t.analysis.action_plan)renderAction(t,body);
   const project=state.config.projects.find(p=>p.id===t.project_id);
-  if(t.status==='analyzing'||t.status==='queued')body.append(el('p','muted','正在匹配资料来源并分析本地内容，通常需要 1～3 分钟。你可以离开页面，任务会继续处理。'));
+  if(t.status==='analyzing'||t.status==='queued')body.append(el('p','muted',t.scheduling || (t.status==='queued'?'等待空闲处理位。':'正在分析消息与关联资料。')));
   if(t.analysis.summary&&!t.analysis.action_plan) {
     body.append(section('分析结论'+(project?' · '+project.name:''),el('h3','',t.analysis.summary)));
     body.append(el('div','analysis-text',t.analysis.analysis||''));
@@ -473,7 +483,7 @@ async function refresh() {
   try {
     const [next,list]=await Promise.all([api('/api/state'),api('/api/tasks')]);state=next;tasks=list;renderStatus();renderList();
     const changed=selected&&tasks.find(t=>t.id===selected);
-    if(changed&&current&&changed.version!==current.version&&!dirty&&!$('send-dialog').open)await selectTask(selected);
+    if(changed&&current&&(changed.version!==current.version||changed.scheduling!==current.scheduling)&&!dirty&&!$('send-dialog').open)await selectTask(selected);
   }finally{polling=false;}
 }
 $('nav-inbox').onclick=()=>setView('inbox');$('nav-settings').onclick=()=>setView('settings');

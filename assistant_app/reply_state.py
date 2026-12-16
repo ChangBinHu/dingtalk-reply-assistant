@@ -45,5 +45,11 @@ def reply_resolution(task, messages, own_id, conversation_id):
                 return True, '已在钉钉回复，旧建议已收起'
         if (task['kind'] == 'private' and message['senderId'] == task['target']
                 and not is_acknowledgement(message.get('text'))):
+            snapshot = task.get('snapshot', {})
+            # Display-time reconciliation must not discard a burst before
+            # grouping, or retire a distinct question split out of that burst.
+            if ((snapshot.get('collect') and task.get('status')=='queued')
+                    or message['messageId']==snapshot.get('next_topic')):
+                return False, ''
             return True, '对方已有新消息，旧建议已失效，请处理新消息'
     return True, ''

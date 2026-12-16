@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import random
 import signal
 import subprocess
 import tempfile
@@ -275,7 +276,60 @@ def collect_tool_events(stream, calls, failures=None, tool_started=None, on_prog
 
 # All CLI requests share this bound, including fan-out inside a single action.
 MAX_CODEX_CALLS = 10
-_CODEX_SLOTS = threading.BoundedSemaphore(MAX_CODEX_CALLS)
+
+class InferenceGate:
+    """Shared CLI budget. A burst of 429s cuts capacity once per window."""
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.limit = MAX_CODEX_CALLS
+        self.active = 0
+        self.last_cut = -math.inf
+        self.successes = 0
+        self.waiting = {}
+
+    def acquire(self, cancelled):
+        with self.condition:
+            while self.active >= self.limit:
+                if cancelled.is_set():
+                    return False
+                self.condition.wait(.2)
+            if cancelled.is_set():
+                return False
+            self.active += 1
+            return True
+
+    def release(self, outcome):
+        with self.condition:
+            self.active -= 1
+            now = time.monotonic()
+            if outcome == 'limited':
+                self.successes = 0
+                if now - self.last_cut >= 10:
+                    self.limit = max(1, self.limit // 2)
+                    self.last_cut = now
+            elif outcome == 'ok' and self.limit < MAX_CODEX_CALLS and now - self.last_cut >= 10:
+                self.successes += 1
+                if self.successes >= 3:
+                    self.limit += 1
+                    self.successes = 0
+            self.condition.notify_all()
+
+    def backoff(self, cancelled, delay):
+        thread = threading.current_thread()
+        with self.condition:
+            self.waiting[thread] = time.monotonic() + delay
+        try:
+            return cancelled.wait(delay)
+        finally:
+            with self.condition:
+                self.waiting.pop(thread, None)
+
+    def remaining(self, thread):
+        with self.condition:
+            return max(0, math.ceil(self.waiting.get(thread, 0) - time.monotonic()))
+
+
+_CODEX_SLOTS = InferenceGate()
 
 
 _fallback_until = {}
@@ -312,16 +366,21 @@ class Codex:
             if time.monotonic() < _fallback_until.get(preference, 0):
                 self._model_override, self._tier = self.model, ''
         fallback = False
-        delays = (30, 60, 120)
+        delays = (8, 20)
         retries = 0
         while not self.cancelled.is_set():
-            if not _CODEX_SLOTS.acquire(timeout=.2):
-                continue
+            if not _CODEX_SLOTS.acquire(self.cancelled):
+                break
+            outcome = 'error'
             try:
                 try:
                     result = self._complete(prompt, schema)
+                    outcome = 'ok'
+                except RateLimited:
+                    outcome = 'limited'
+                    raise
                 finally:
-                    _CODEX_SLOTS.release()
+                    _CODEX_SLOTS.release(outcome)
                 if fallback:
                     with _fallback_lock:
                         if len(_fallback_until) >= 64:
@@ -340,11 +399,11 @@ class Codex:
                     raise
                 if retries == len(delays):
                     raise RuntimeError(f'{exc}，已自动重试 {retries} 次') from None
-                delay = delays[retries]
+                delay = delays[retries] + random.randint(0, 5)
                 retries += 1
                 if self.on_progress:
                     self.on_progress(f'{exc}，等待 {delay} 秒后自动重试（{retries}/{len(delays)}）')
-                if self.cancelled.wait(delay):
+                if _CODEX_SLOTS.backoff(self.cancelled, delay):
                     break
         raise RuntimeError('分析已取消')
 
@@ -453,7 +512,7 @@ def conversation_images(task,conversation,sources,selector,followup=''):
                 images.append(path);total+=size
                 m=data['messages'][0] if data else {}
                 origins.append(dict(index=len(images),message_id=m.get('messageId',''),time=m.get('createTime',''),
-                    sender=m.get('sender',''),relation='邻近候选，需核对主题' if source.get('_nearby_image') else '显式引用' if index else '当前消息'))
+                    sender=m.get('sender',''),relation='同一问题的连续消息' if source.get('_batch_part') else '邻近候选，需核对主题' if source.get('_nearby_image') else '显式引用' if index else '当前消息'))
         note=f'已获取 {len(images)} 张图片'+('；'+'；'.join(warnings) if warnings else '')
         yield images,dict(status='partial' if warnings else 'ready' if images else 'none',
                           count=len(images),note=note,origins=origins,warnings=warnings)

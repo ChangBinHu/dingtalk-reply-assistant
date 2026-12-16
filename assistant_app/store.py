@@ -52,6 +52,9 @@ class Store:
         item = dict(row)
         for key in ('analysis', 'snapshot', 'action', 'reply_history'):
             item[key] = json.loads(item[key])
+        parts = item['snapshot'].get('batch')
+        if parts:
+            item['text'] = '\n'.join(part['text'] for part in parts)
         return item
 
     def ingest(self, msg, *, inbound=None):
@@ -111,31 +114,102 @@ class Store:
             return ('sender', task['profile'], sender)
         return ('legacy', task['profile'], task['target'], task['sender'])
 
-    def next_auto_action(self, busy=()):
+    def next_auto_action(self, busy=(), *, approval=False):
+        # Earlier analyses may still be matching rules (status queued). Never
+        # let a faster later result overtake them on the ordinary reply path.
+        blocked = set(busy)
         with self.db() as db:
-            for row in db.execute(f"""SELECT * FROM tasks WHERE {self._AUTO}
+            for row in db.execute(f"""SELECT * FROM tasks
+                    WHERE status IN ('queued','analyzing') OR ({self._AUTO})
                     ORDER BY source!='live',created,rowid"""):
                 task = self.unpack(row)
-                if self.sender_key(task) not in busy:
+                key = self.sender_key(task)
+                if task['status'] != 'action_ready':
+                    blocked.add(key)
+                    continue
+                is_approval = task['source']=='live' and task['snapshot']['rule_decision'].get('op_approval') is True
+                if is_approval == approval and (approval or key not in blocked):
                     return task
+
+    def next_fast_order(self, excluded, eligible):
+        with self.db() as db:
+            for row in db.execute("""SELECT * FROM tasks WHERE status='queued'
+                    AND source='live' AND version=1 AND text LIKE '%/cm/order/detail/%'
+                    ORDER BY created,rowid"""):
+                if row['id'] not in excluded:
+                    task = self.unpack(row)
+                    if eligible(task):
+                        return task
 
     def reply_work_pending(self):
         with self.db() as db:
             return db.execute(f"""SELECT 1 FROM tasks WHERE status IN
                 ('queued','analyzing','action_running') OR ({self._AUTO}) LIMIT 1""").fetchone() is not None
 
-    def next_queued(self, busy=()):
-        # A pending action keeps its sender reserved even when all action slots are full.
-        blocked = set(busy)
+    def batch_candidates(self, first):
+        from .message_batch import compatible, MAX_PARTS
+        group = [first]
         with self.db() as db:
-            for row in db.execute(f"""SELECT * FROM tasks WHERE status='queued' OR ({self._AUTO})
-                    ORDER BY status='queued',source!='live',created,rowid"""):
+            for row in db.execute("""SELECT * FROM tasks WHERE source='live' AND profile=? AND kind=?
+                    AND target=? AND rowid>(SELECT rowid FROM tasks WHERE id=?) ORDER BY rowid LIMIT ?""",
+                    (first['profile'],first['kind'],first['target'],first['id'],MAX_PARTS-1)):
+                item = self.unpack(row)
+                if not compatible(first,group[-1],item):
+                    break
+                group.append(item)
+        return group
+
+    def finish_batch(self, groups):
+        # Commit all boundaries together. During the model call any member may
+        # have been dismissed or requeued. Never swallow that user's change.
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for index, group in enumerate(groups):
+                leader = group[-1]
+                for task in group:
+                    snap = dict(task['snapshot'])
+                    snap.pop('collect',None)
+                    status, reason = 'queued', ''
+                    if index+1 < len(groups) and task is leader:
+                        snap['next_topic'] = groups[index+1][0]['event_key'].rsplit(':',1)[-1]
+                    if task is not leader:
+                        status, reason = 'resolved','已并入同一问题的最后一条消息'
+                        snap['merged_into'] = leader['id']
+                    elif len(group)>1:
+                        snap['batch'] = [dict(event_key=t['event_key'],text=t['text'],created=t['created'])
+                                         for t in group]
+                    changed = db.execute("""UPDATE tasks SET snapshot=?,status=?,error=?,version=version+?
+                            WHERE id=? AND status='queued' AND version=1 AND json_extract(snapshot,'$.collect')=1""",
+                            (json.dumps(snap,ensure_ascii=False),status,reason,int(len(group)>1),task['id']))
+                    if not changed.rowcount:
+                        raise Conflict('连续消息已变化')
+
+    def next_queued(self, running=None, collecting=()):
+        # Keep a bounded window per sender, without mixing different chats
+        # into that window. The planner may still own a row marked queued.
+        from .message_batch import QUIET, MAX_PARTS, SPAN
+        running = running or {}
+        skipped = set(collecting)
+        active = {}
+        for key, target in running.values():
+            active.setdefault(key, []).append(target)
+        with self.db() as db:
+            for row in db.execute("""SELECT * FROM tasks WHERE status='queued'
+                    ORDER BY source!='live',created,rowid"""):
+                if row['id'] in running or row['id'] in skipped:
+                    continue
                 task = self.unpack(row)
-                key = self.sender_key(task)
-                if task['status'] == 'action_ready':
-                    blocked.add(key)
-                elif key not in blocked:
-                    return task
+                peers = active.get(self.sender_key(task), [])
+                if len(peers) >= 3 or (peers and task['target'] not in peers):
+                    continue
+                if task['version']==1 and task['snapshot'].get('collect'):
+                    group = self.batch_candidates(task)
+                    skipped.update(t['id'] for t in group)
+                    if len(group)<MAX_PARTS and time.time()<min(group[-1]['created']+QUIET,task['created']+SPAN):
+                        continue
+                    if len(group)>1:
+                        task = dict(task,_collecting=group)
+                return task
 
     def verified_pages(self, profile):
         with self.db() as db:
@@ -203,6 +277,8 @@ class Store:
         return self.update(task_id, {'queued', 'analyzing'}, {'status': 'failed', 'error': str(error)[:1000]})
 
     def requeue(self, task_id, version, project_id):
+        if self.get(task_id)['snapshot'].get('merged_into'):
+            raise Conflict('该消息已合并，请从合并后的问题重新分析')
         return self.update(task_id, {'review', 'failed', 'needs_project', 'queued', 'resolved', 'action_ready', 'action_failed', 'action_blocked', 'action_replied', 'action_done'},
                            {'status': 'queued', 'project_id': project_id, 'draft': '', 'analysis': '{}', 'action': '{}', 'error': ''}, version)
 
@@ -222,7 +298,8 @@ class Store:
     def previous_live(self, task):
         with self.db() as db:
             row=db.execute("""SELECT * FROM tasks WHERE source='live' AND profile=? AND kind=?
-                AND target=? AND rowid < (SELECT rowid FROM tasks WHERE id=?)
+                AND target=? AND json_extract(snapshot,'$.merged_into') IS NULL
+                AND rowid < (SELECT rowid FROM tasks WHERE id=?)
                 ORDER BY rowid DESC LIMIT 1""",
                 (task['profile'],task['kind'],task['target'],task['id'])).fetchone()
             return self.unpack(row) if row else None

@@ -10,8 +10,8 @@ from urllib.parse import urlsplit, parse_qs
 from .memory import Memory, classify_reply
 from .dingtalk import own_open_id, recent_reply_messages
 
-from .analysis import Analyzer, Codex, MAX_CODEX_CALLS
-from . import auto_reply, sop, business_evidence, op_approval
+from .analysis import Analyzer, Codex, MAX_CODEX_CALLS, _CODEX_SLOTS
+from . import message_batch, auto_reply, sop, business_evidence, op_approval
 from .action_tasks import ActionRunner
 from .action_rules import AUTO_MODES, trial_decision, decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
 import json
@@ -70,7 +70,11 @@ class Service:
         self.rule_planner = semantic_decide
         self.action_lock = threading.Lock()
         self.analysis_jobs = {}  # task ID -> (analyzer, thread)
-        self.busy_senders = set()
+        self.busy_senders = set()  # ordinary action execution only
+        self.analysis_senders = {}
+        self.collecting = set()
+        self.approval_job = None
+        self.fast_analysis = None
         self.action_jobs = {}  # task ID -> (runner, thread)
         self.stop_event = threading.Event()
         self.wake = threading.Event()
@@ -332,6 +336,8 @@ class Service:
             return
         rules=self.config.get()['action_rules']
         inbound=dict(direct_mention=msg.get('direct_mention') is True,incoming_sender=sender_id,subscription_contact=contact,incoming_revision=rule_fingerprint(rules))
+        if message_batch.collectable(msg):
+            inbound['collect'] = True
         task = self.store.ingest(dict(msg, profile=profile),inbound=inbound)
         if is_acknowledgement(msg['text']):
             if task['status'] in ACTIVE:
@@ -361,7 +367,7 @@ class Service:
         if not cfg.get('knowledge_share') or self.stop_event.is_set() or self.store.reply_work_pending():
             return False
         with self.action_lock:
-            if self.busy_senders:
+            if self.busy_senders or self.analysis_jobs or self.action_jobs:
                 return False
         try:
             profile=self.knowledge_profile()
@@ -468,11 +474,26 @@ class Service:
 
     def dispatch_analysis(self):
         with self.action_lock:
-            if self.stop_event.is_set() or len(self.analysis_jobs) >= MAX_CODEX_CALLS:
+            if self.stop_event.is_set():
                 return False
-            task = self.store.next_queued(self.busy_senders)
+            task = None
+            if not self.fast_analysis:
+                cfg = self.config.get()
+                task = self.store.next_fast_order(self.analysis_jobs,
+                    lambda t: op_approval.fast_request(t, cfg))
+            fast = task is not None
+            if not fast:
+                # Let other work use sleeping workers' capacity, with a hard
+                # bound on parked threads. CLI concurrency remains gate-limited.
+                sleeping = sum(bool(_CODEX_SLOTS.remaining(thread))
+                               for _, thread in self.analysis_jobs.values())
+                if len(self.analysis_jobs) - bool(self.fast_analysis) >= MAX_CODEX_CALLS + min(sleeping, 4):
+                    return False
+                task = self.store.next_queued(running=self.analysis_senders, collecting=self.collecting)
             if not task:
                 return False
+            group = task.pop('_collecting', [])
+            members = {t['id'] for t in group}
             key = self.store.sender_key(task)
             analyzer = self.analyzer
             # Analyzer.active_model is per task and must remain independently cancellable.
@@ -481,21 +502,37 @@ class Service:
 
             def run():
                 try:
-                    self.analyze_one(task, analyzer)
+                    if group:
+                        groups = message_batch.partition(group, self.config.get()['model'])
+                        if not self.stop_event.is_set():
+                            self.store.finish_batch(groups)
+                    else:
+                        self.analyze_one(task, analyzer)
+                except Conflict:
+                    pass
                 finally:
                     with self.action_lock:
+                        self.collecting.difference_update(members)
                         self.analysis_jobs.pop(task['id'])
-                        self.busy_senders.remove(key)
+                        self.analysis_senders.pop(task['id'])
+                        if fast:
+                            self.fast_analysis = None
                     self.wake.set()
 
             thread = threading.Thread(target=run, daemon=True, name='analysis-'+task['id'][:8])
+            self.collecting.update(members)
             self.analysis_jobs[task['id']] = (analyzer, thread)
-            self.busy_senders.add(key)
+            self.analysis_senders[task['id']] = (key, task['target'])
+            if fast:
+                self.fast_analysis = task['id']
             try:
                 thread.start()
             except RuntimeError:
+                self.collecting.difference_update(members)
                 self.analysis_jobs.pop(task['id'])
-                self.busy_senders.remove(key)
+                self.analysis_senders.pop(task['id'])
+                if fast:
+                    self.fast_analysis = None
                 self.store.fail(task['id'], '分析线程启动失败，请重试')
                 return False
             return True
@@ -512,7 +549,7 @@ class Service:
             rules=cfg['action_rules']
             revision=rule_fingerprint(rules)
             incoming=task['snapshot']
-            fresh=(task['version']==1 and task['source']=='live' and incoming.get('incoming_sender')
+            fresh=(task['version']==(2 if incoming.get('batch') else 1) and task['source']=='live' and incoming.get('incoming_sender')
                    and incoming.get('incoming_revision')==revision and auto_reply.monitored(cfg,task))
             preview=None
             if task['source']=='sample' and task['profile'] and rules:
@@ -564,7 +601,7 @@ class Service:
             if rule_fingerprint(self.config.get()['action_rules'])!=decision['revision']:
                 decision.update(mode='manual',reason='规则已变化，保留人工确认')
             if decision['mode']=='ignore':
-                self.store.update(task['id'],{'queued'},dict(status='dismissed',error=decision['reason'],snapshot=json.dumps(dict(rule_decision=decision),ensure_ascii=False)),task['version'])
+                self.store.update(task['id'],{'queued'},dict(status='dismissed',error=decision['reason'],snapshot=json.dumps(dict(incoming,rule_decision=decision),ensure_ascii=False)),task['version'])
                 return
             if decision['mode'] in AUTO_MODES and task['project_id'] and task['project_id']!=decision['project_id']:
                 decision.update(mode='manual',reason='手动选择的项目与自动规则不同，保留人工确认')
@@ -600,6 +637,7 @@ class Service:
                 self.store.needs_project(task['id'])
                 return
             project_id, answer, snapshot = result
+            snapshot = dict(snapshot)
             if preview:
                 snapshot['rule_preview']=preview
                 if (match.get('confirmed_write_request') or match['mode'] in AUTO_MODES) and snapshot.get('trial_mode')=='manual':
@@ -615,6 +653,8 @@ class Service:
                 decision=plan_default_action(task,decision,plan,cfg['projects'],snapshot.get('conversation_context',{}),model_name=cfg.get('model',''))
                 if decision.get('default_action'):
                     project_id=decision['project_id'];plan['workflow']=decision
+            if incoming.get('batch'):
+                decision.pop('approval_rule',None)
             if decision.get('approval_rule'):
                 if (fresh and not previous and decision.get('preparation_only')
                         and not any(r.get('op_all_private') and r['id']==decision['approval_rule'] for r in rules)
@@ -653,6 +693,9 @@ class Service:
                 snapshot.update(incoming_sender=incoming['incoming_sender'],subscription_contact=incoming.get('subscription_contact',''),previous_turn=previous)
             else:
                 decision.pop('auto_reply',None)
+            for field in ('batch','next_topic'):
+                if field in incoming:
+                    snapshot[field] = incoming[field]
             if incoming.get('incoming_sender'):
                 snapshot['incoming_sender'] = incoming['incoming_sender']
             snapshot['rule_decision']=decision
@@ -687,12 +730,14 @@ class Service:
         except Conflict:pass
 
     def dispatch_auto_action(self):
-        for _ in range(MAX_ACTIONS):
+        for _ in range(MAX_ACTIONS + 1):
             if self.stop_event.is_set():return
             with self.action_lock:
-                if len(self.action_jobs) >= MAX_ACTIONS:
-                    return
-                task=self.store.next_auto_action(self.busy_senders)
+                task = None
+                if not self.approval_job:
+                    task = self.store.next_auto_action(approval=True)
+                if not task and len(self.action_jobs) - bool(self.approval_job) < MAX_ACTIONS:
+                    task = self.store.next_auto_action(self.busy_senders)
             if not task:return
             try:
                 self.start_action(task['id'],task['version'],task['project_id'],automatic=True)
@@ -709,10 +754,16 @@ class Service:
         with self.action_lock:
             if self.stop_event.is_set():raise Conflict('服务正在退出，请稍后重试')
             if task_id in self.action_jobs:raise ActionBusy('这条待办正在处理，请勿重复启动')
-            if len(self.action_jobs)>=MAX_ACTIONS:raise ActionBusy(f'已有 {MAX_ACTIONS} 条待办并行处理，请稍后重试')
             task=self.store.get(task_id)
+            decision=task['snapshot'].get('rule_decision') or {}
+            approval = automatic and task['source']=='live' and decision.get('op_approval') is True
+            if approval:
+                if self.approval_job:
+                    raise ActionBusy('已有审批正在核验')
+            elif len(self.action_jobs) - bool(self.approval_job) >= MAX_ACTIONS:
+                raise ActionBusy(f'已有 {MAX_ACTIONS} 条待办并行处理，请稍后重试')
             sender_key = self.store.sender_key(task)
-            if sender_key in self.busy_senders:
+            if not approval and sender_key in self.busy_senders:
                 raise ActionBusy('该用户的上一条消息正在处理，请稍后重试')
             if task['version']!=version or task['status'] not in {'action_ready','action_failed','action_blocked','action_replied','action_done'}:raise Conflict('任务已变化，请刷新')
             if task['status']=='action_done' and not followup:raise Conflict('请填写讨论内容')
@@ -720,7 +771,6 @@ class Service:
                 project_id=project_id or task['project_id']
                 goal=None
             cfg=self.config.get()
-            decision=task['snapshot'].get('rule_decision') or {}
             if automatic:
                 current=revalidate(dict(task,previous_turn=task['snapshot'].get('previous_turn')),cfg['action_rules'],cfg['projects'],decision)
                 if not decision.get('auto_pending') or current['mode'] not in AUTO_MODES or current['revision']!=decision.get('revision') or current['project_id']!=project_id:
@@ -762,6 +812,13 @@ class Service:
             runner.browser_pages=cfg.get('browser_pages',[])
             if task['source']=='live' and runner.browser_pages and workflow.get('preparation_only') and capability=='context':
                 runner.related_page=lambda:self.related_page(task,cfg)
+            def release_job():
+                self.action_jobs.pop(task_id, None)
+                if approval:
+                    self.approval_job = None
+                else:
+                    self.busy_senders.remove(sender_key)
+
             def execute():
                 try:
                     if automatic and (decision.get('op_inquiry') or (task['source']=='sample'
@@ -780,7 +837,7 @@ class Service:
                             if any(latest_cfg.get(k)!=cfg.get(k) for k in ('projects','action_rules','browser_pages','profile')):
                                 raise ValueError('配置已变化，请重新分析')
                     # Refresh on every turn. Keep style samples out of the persisted task and rule plan.
-                    if cfg['memory_enabled'] and task.get('profile'):
+                    if not approval and cfg['memory_enabled'] and task.get('profile'):
                         try:
                             current_account=account if task['source']=='live' else self.account_cache.get(cfg['profile'],fresh=True)
                         except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):
@@ -861,17 +918,18 @@ class Service:
                     except Conflict:pass
                 finally:
                     with self.action_lock:
-                        self.busy_senders.remove(sender_key)
-                        self.action_jobs.pop(task_id,None)
+                        release_job()
                     self.wake.set()
             thread=threading.Thread(target=execute,daemon=True,name='action-'+task_id[:8])
-            self.busy_senders.add(sender_key)
+            if approval:
+                self.approval_job = task_id
+            else:
+                self.busy_senders.add(sender_key)
             self.action_jobs[task_id]=(runner,thread)
             try:
                 thread.start()
             except RuntimeError:
-                self.busy_senders.remove(sender_key)
-                self.action_jobs.pop(task_id,None)
+                release_job()
                 self.store.fail_action(task_id,task['version'],'处理线程启动失败，请重试')
                 raise
             return task
@@ -879,6 +937,21 @@ class Service:
     def action_trace(self,task_id):
         job=self.action_jobs.get(task_id)
         return job[0].trace() if job and hasattr(job[0],'trace') else []
+
+    def scheduling_status(self, task):
+        if task['id'] in self.collecting:
+            return '判断是否同一问题'
+        job = self.analysis_jobs.get(task['id']) or self.action_jobs.get(task['id'])
+        if not job:
+            if task['status']=='queued' and task['snapshot'].get('collect') and time.time()-task['created']<message_batch.QUIET:
+                return '等待连续消息'
+            return ''
+        delay = _CODEX_SLOTS.remaining(job[1])
+        if delay:
+            return f'模型限流，{delay} 秒后重试'
+        if task['status'] == 'queued':
+            return '匹配规则中'
+        return ''
 
     def action_progress(self, task_id):
         job = self.action_jobs.get(task_id)

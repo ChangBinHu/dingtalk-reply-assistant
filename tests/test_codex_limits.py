@@ -1,4 +1,6 @@
 import os
+import threading
+from assistant_app.analysis import InferenceGate, MAX_CODEX_CALLS
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +9,24 @@ from assistant_app.analysis import Codex, codex_failure, TransientCodexError
 
 
 class LimitTests(unittest.TestCase):
+    def setUp(self):
+        gate = patch('assistant_app.analysis._CODEX_SLOTS', InferenceGate())
+        self.gate = gate.start()
+        self.addCleanup(gate.stop)
+
+    def test_burst_reduces_once_then_recovers(self):
+        gate = self.gate
+        with patch('assistant_app.analysis.time.monotonic',return_value=100) as now:
+            for _ in range(3):
+                self.assertTrue(gate.acquire(threading.Event()))
+                gate.release('limited')
+            self.assertEqual(gate.limit, MAX_CODEX_CALLS//2)
+            now.return_value += 11
+            for _ in range(3):
+                gate.acquire(threading.Event())
+                gate.release('ok')
+            self.assertEqual(gate.limit, MAX_CODEX_CALLS//2+1)
+
     def test_specific_errors(self):
         for msg in ('failed at line 429', 'rate limits unavailable', 'trace 429 abc', '429 insufficient_quota'):
             self.assertNotIsInstance(codex_failure(msg), TransientCodexError)
@@ -45,13 +65,14 @@ class LimitTests(unittest.TestCase):
     def test_backoff_and_tool_guard(self):
         m=Codex()
         m.cancelled.wait=Mock(return_value=False)
-        commands=self.simulate(m,['HTTP 429']*3)
-        self.assertEqual(len(commands),4)
-        self.assertEqual([c.args[0] for c in m.cancelled.wait.call_args_list],[30,60,120])
+        commands=self.simulate(m,['HTTP 429']*2)
+        self.assertEqual(len(commands),3)
+        a,b = [c.args[0] for c in m.cancelled.wait.call_args_list]
+        self.assertTrue(8<=a<=13 and 20<=b<=25)
         m.tool_started.set()
         with self.assertRaisesRegex(RuntimeError,'限流'):
             self.simulate(m,['HTTP 429'])
-        self.assertEqual(m.cancelled.wait.call_count,3)
+        self.assertEqual(m.cancelled.wait.call_count,2)
 
     def test_skip_rejected_combination_until_expiry(self):
         with patch('assistant_app.analysis.time.monotonic',return_value=100) as clock:
@@ -66,6 +87,31 @@ class LimitTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'额度'):
             self.simulate(m,['HTTP 429 exceeded your current quota'])
         m.cancelled.wait.assert_not_called()
-        with self.assertRaisesRegex(RuntimeError,'已自动重试 3 次'):
-            self.simulate(m,['HTTP 429']*4)
-        self.assertEqual(m.cancelled.wait.call_count,3)
+        with self.assertRaisesRegex(RuntimeError,'已自动重试 2 次'):
+            self.simulate(m,['HTTP 429']*3)
+        self.assertEqual(m.cancelled.wait.call_count,2)
+
+    def test_backoff_is_cancellable_and_releases_slot(self):
+        from assistant_app.analysis import RateLimited
+        model = Codex()
+        entered = threading.Event()
+        model.on_progress = lambda _: entered.set()
+        errors = []
+        def run():
+            try:
+                model.complete('test',{})
+            except RuntimeError as exc:
+                errors.append(str(exc))
+        with patch.object(model, '_complete',side_effect=RateLimited('429')):
+            worker = threading.Thread(target=run)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(self.gate.active,0)
+                self.assertTrue(self.gate.acquire(threading.Event()))
+                self.gate.release('ok')
+            finally:
+                model.cancel()
+                worker.join(2)
+        self.assertIn('取消',errors[0])
+        self.assertFalse(self.gate.waiting)

@@ -102,6 +102,19 @@ def authorized(task,cfg,decision,*,feedback_only=False):
     return number,rule['op_account']
 
 
+def fast_request(task, cfg):
+    # Scheduling hint only. order_workflow and process still check authorization.
+    if (not link_number(task['text']) or not monitored(cfg, task)
+            or not task['snapshot'].get('incoming_sender')
+            or task['snapshot'].get('incoming_revision') != fingerprint(cfg['action_rules'])
+            or not 0 <= time.time() - task['created'] < 600):
+        return False
+    rule = order_grant(task, cfg['action_rules'])
+    if not rule or (rule['kind']=='private' and rule['target']):
+        return False
+    return bool(group_link(task, rule) or order(request_text(task)))
+
+
 def order_workflow(task,cfg):
     if task['source']!='live' or task['version']!=1 or not link_number(task['text']):return
     rules=cfg['action_rules']

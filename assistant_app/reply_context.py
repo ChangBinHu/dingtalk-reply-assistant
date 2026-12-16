@@ -40,6 +40,23 @@ def load_context(task):
         if not cid or cid!=expected:raise ValueError('会话不匹配')
         sources.append((task,data));result['current']=projection(current,'当前消息')
         seen={mid};node=current
+        batch = task.get('snapshot',{}).get('batch',[])
+        if batch:
+            from .message_batch import verified
+            if current.get('senderId') != task['snapshot']['incoming_sender']:
+                return dict(current=None,quotes=[],nearby=[],notes=['连续消息发送人不一致']), []
+            earlier = []
+            result['batch'] = []
+            for part in batch[:-1]:
+                child = dict(task,event_key=part['event_key'],text=part['text'],_batch_part=True)
+                seen.add(part['event_key'].rsplit(':',1)[-1])
+                try:
+                    full = verified(child,cid)
+                    result['batch'].append(projection(full['messages'][0],'同一问题的连续消息'))
+                    earlier.append((child,full))
+                except (ValueError,RuntimeError,OSError,KeyError,TypeError,subprocess.TimeoutExpired):
+                    result['notes'].append('部分连续消息未能重新核实，未读取其中的图片')
+            sources.extend(earlier)
         for depth in range(3):
             quoted=node.get('quotedMessage') or {};qid=quoted.get('messageId')
             if not qid:break
@@ -102,6 +119,8 @@ def image_hint(text):
 def related_sources(task, conversation, sources, followup, select):
     """Let the model request only IDs from independently verified conversation history."""
     current=conversation.get('current')
+    if task.get('snapshot',{}).get('batch') and not image_hint(followup):
+        return [],[]
     if not sources or not current or not current['sender_id']:
         return [],[]
     if any(m.get('has_image') for m in [current,*conversation['quotes']]) and not image_hint(followup):
