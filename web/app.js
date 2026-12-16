@@ -506,7 +506,7 @@ function reviewRulePermissions(rules,projects,previous) {
     if(!r.enabled||!['auto','answer'].includes(r.mode)){
       card.append(el('p','muted',!r.enabled?'未启用，不执行操作':r.mode==='ignore'?'仅识别并忽略，不写入或回复':'转人工确认，不自动写入或回复'));
       if(!r.enabled&&r.mode==='auto'&&sameScope&&old?.op_account&&['auto','context'].includes(r.capability)){
-        for(const k of ['op_account','op_all_private','op_reply','op_group_mentions'])if(k in old)r[k]=old[k];
+        for(const k of ['op_account','op_all_private','op_reply','op_group_mentions','op_link_only'])if(k in old)r[k]=old[k];
       }else if(old?.op_account)card.append(el('p','notice','保存后撤销原审批授权。'));
       continue;
     }
@@ -528,23 +528,24 @@ function reviewRulePermissions(rules,projects,previous) {
     }
     const [label,choice]=field('业务写入权限','','select');
     for(const [value,title] of [['none','不允许写入'],['approve','通过 OP 上线单'],['ack','通过 OP 上线单并反馈处理结果']])choice.append(new Option(title,value));
+    if(r.kind!=='private')choice.append(new Option('通过并反馈，群里直接 @ 我加唯一工单链接即可触发','link_ack'));
     const [loginLabel,login]=field('业务登录名（需与 OP 登录账号一致）',old?.op_account);
     login.autocomplete='off';
     const warning=el('p','notice');
     card.append(label,loginLabel,warning);
     const unchanged=sameScope&&['instructions','completion','description','capability','keywords','exclude'].every(k=>JSON.stringify(old[k])===JSON.stringify(r[k]));
-    choice.value=old?.op_account&&unchanged?(old.op_reply?'ack':'approve'):'none';
+    choice.value=old?.op_account&&unchanged?(old.op_link_only?'link_ack':old.op_reply?'ack':'approve'):'none';
     function update(){
-      const allow=choice.value!=='none',ack=choice.value==='ack';
+      const allow=choice.value!=='none',ack=['ack','link_ack'].includes(choice.value);
       loginLabel.hidden=!allow;
       write.textContent='写入 · '+(allow?'无需逐单确认，通过手动执行型 OP 上线单，不执行发布':'不修改业务数据');
       reply.textContent='回复 · '+(allow?(ack?'本次审批回读通过后回复 done，已审批或处理受阻时反馈状态':'审批仅保留草稿')+'。其他请求'+general:general);
       warning.hidden=!allow&&!old?.op_account;
-      warning.textContent=allow?(r.target?'仅限指定会话':scope)+(r.kind==='private'?'':'。群聊仅响应直接 @ 你的消息，群成员可触发审批，反馈将发到原群（开启回执时）')+'。核对明确审批请求、账号与工单字段，不评估代码风险或执行文字中的额外检查。':'保存后撤销原审批授权。';
+      warning.textContent=allow?(r.target?'仅限指定会话':scope)+(r.kind==='private'?'':'。群聊仅响应直接 @ 你的消息，群成员可触发审批，反馈将发到原群（开启回执时）')+(choice.value==='link_ack'?'。群里仅 @ 你并附一个工单链接就会申请通过，无需审批文字。私聊仍需明确请求':'')+'。核对账号与工单字段，不评估代码风险或执行文字中的额外检查。':'保存后撤销原审批授权。';
     }
     choice.onchange=update;update();
     checks.push(()=>{
-      for(const k of ['op_account','op_all_private','op_reply','op_group_mentions'])delete r[k];
+      for(const k of ['op_account','op_all_private','op_reply','op_group_mentions','op_link_only'])delete r[k];
       if(choice.value==='none')return true;
       if(!/^[a-zA-Z0-9_.-]{2,64}$/.test(login.value.trim())){
         login.setCustomValidity('请填写正确的业务登录名');login.reportValidity();return false;
@@ -552,7 +553,8 @@ function reviewRulePermissions(rules,projects,previous) {
       r.op_account=login.value.trim();
       if(r.kind!=='private')r.op_group_mentions=true;
       else if(!r.target)r.op_all_private=true;
-      if(choice.value==='ack')r.op_reply=true;
+      if(['ack','link_ack'].includes(choice.value))r.op_reply=true;
+      if(choice.value==='link_ack')r.op_link_only=true;
       return true;
     });
     login.oninput=()=>login.setCustomValidity('');

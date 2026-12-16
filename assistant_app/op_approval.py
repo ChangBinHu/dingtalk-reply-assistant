@@ -76,7 +76,14 @@ def order_grant(task,rules):
     return rule
 
 
-def authorized(task,cfg,decision):
+def group_link(task,rule):
+    # Called only after order_grant verifies the direct mention and scope.
+    return (task['kind']=='group' and rule.get('op_link_only') is True
+            and rule.get('op_group_mentions') and rule.get('op_reply')
+            and LINK.fullmatch(request_text(task)) is not None)
+
+
+def authorized(task,cfg,decision,*,feedback_only=False):
     sender=task['snapshot'].get('incoming_sender')
     if (task['source']!='live' or not task['target'] or not sender
             or (task['kind']=='group' and not task['snapshot'].get('direct_mention'))
@@ -86,11 +93,13 @@ def authorized(task,cfg,decision):
         return None
     text=request_text(task)
     number=link_number(text)
-    if not number or browser.target(task['text'],cfg['browser_pages'])!=PREFIX+number:return None
-    if not order(text) and not (explicit_phrase(text) and decision.get('intent_key')==intent_key(task)):return None
+    if not number:return None
     rule=order_grant(task,cfg['action_rules'])
-    if rule and rule['id']==decision.get('approval_rule') and rule['mode']=='auto':
-        return number,rule['op_account']
+    if not rule or rule['id']!=decision.get('approval_rule') or rule['mode']!='auto':return None
+    if not order(text) and not ((group_link(task,rule) or explicit_phrase(text))
+                                and decision.get('intent_key')==intent_key(task)):return None
+    if not feedback_only and browser.target(task['text'],cfg['browser_pages'])!=PREFIX+number:return None
+    return number,rule['op_account']
 
 
 def order_workflow(task,cfg):
@@ -103,18 +112,19 @@ def order_workflow(task,cfg):
     text=request_text(task)
     # Preserve the existing scene planner for targeted, fixed-form private commands.
     if rule['kind']=='private' and rule['target'] and order(text):return
-    if request_intent(text,cfg)!='approve':
+    bare=group_link(task,rule)
+    if not bare and request_intent(text,cfg)!='approve':
         if order(text) or re.search('不要|取消|暂缓|别审|禁止|无需',text):return
         return dict(mode='auto',revision=revision,rule_ids=[rule['id']],rule_names=[rule['name']],
                     capability='context',operations=[dict(capability='context',project_id='')],project_id='',
                     auto_pending=True,op_inquiry=True,reason='审批意图不明确，只读核查后生成追问',
                     instructions='核对工单当前状态，不提交审批。',completion='生成待确认草稿，不发送。')
     decision=dict(approval_rule=rule['id'],revision=revision,intent_key=intent_key(task))
-    if not authorized(task,cfg,decision):return
+    if not authorized(task,cfg,decision,feedback_only=True):return
     return dict(decision,mode='auto',rule_ids=[rule['id']],rule_names=[rule['name']],
                 capability='context',operations=[dict(capability='context',project_id='')],project_id='',
                 auto_pending=True,op_approval=True,op_all_private=rule.get('op_all_private',False),op_reply=rule.get('op_reply',False),handoff=True,
-                reason='已匹配授权范围内的明确审批请求，核验通过后提交一次',
+                reason='群内直接 @ 与唯一工单链接命中审批规则，核验通过后提交一次' if bare else '已匹配授权范围内的明确审批请求，核验通过后提交一次',
                 instructions='核对原消息、账号、单号、待审批节点和手动执行方式，不执行发布。',
                 completion='仅回读确认通过后才可回复。状态不明时转人工，不重试。')
 
@@ -125,7 +135,7 @@ def private_workflow(task,cfg):
 
 def field(body,name):
     values=re.findall(r'(?m)^ *- rowheader "(?:'+name+r')"[^\n]*\n *- cell "([^"\n]+)"',body)
-    if len(values)!=1:raise ValueError('未能唯一核对工单字段，请人工核查')
+    if len(values)!=1:raise ApprovalStatus('op_fields',f'未能唯一核对工单字段「{name}」，请人工核查')
     return values[0].strip()
 
 
@@ -135,52 +145,80 @@ class ApprovalStatus(ValueError):
         self.code=code
 
 
+def require_manual(body):
+    # Manual review and manual execution are independent properties.
+    label=r'(?:执行|发布|上线|部署)(?:方式|模式)|执行触发方式'
+    values=re.findall(r'(?m)^ *- rowheader "(?:'+label+r')[：:]?"[^\n]*\n *- cell "([^"\n]+)"',body)
+    values+=re.findall(r'(?m)^ *- (?:text|generic)(?: \[ref=e\d+\])?: "?(?:'+label+r')\s*[：:] *([^"\n]+)"? *$',body)
+    if not values or not all(re.fullmatch(r'(?:手动|人工)(?:执行|触发|发布|上线|部署)?',v.strip()) for v in values):
+        raise ApprovalStatus('op_manual','无法核实手动执行方式，未提交审批')
+
+
+def approval_button(scope):
+    refs=[]
+    for label,ref in re.findall(r'(?m)^ *- button "([^"\n]+)" \[ref=(e\d+)\](?: \[cursor=pointer\])?:? *$',scope):
+        # Ignore decorative icons only. Never strip negations or secondary actions.
+        name=re.sub(r'^[\ue000-\uf8ff✓✔✅\s]+','',label).strip()
+        if re.fullmatch(r'(?:确认)?(?:(?:审批|审核|复核)?通过|同意(?:审批|审核)?|批准)',name):
+            refs.append(ref)
+    if len(refs)!=1:
+        raise ApprovalStatus('op_button','未找到唯一可用的同意或通过按钮')
+    return refs[0]
+
+
+def review_node(section):
+    # The same table may contain a separate resource approval row.
+    starts=list(re.finditer(r'(?m)^ *- cell "研发复核"',section))
+    if len(starts)!=1:
+        raise ApprovalStatus('op_node','无法唯一定位研发复核节点')
+    return re.split(r'(?m)^ *- (?:row(?: |:|$)|cell "(?!待审批"|待审核"|待复核")[^"\n]*(?:审批|复核|审核)")',
+                    section[starts[0].end():],maxsplit=1)[0]
+
+
 def inspect_order(session,number,account,preflight=None):
     url=PREFIX+number
     def read():
         body=browser.extract(session.call('browser_snapshot',{}),url,refs=True)
         issue=page_failure(body)
         if issue:raise ApprovalStatus(issue,'页面显示无访问权限' if issue=='denied' else '工单详情未加载')
-        if re.search(r'Network Error|加载失败|无权限|自动执行|自动发布|自动上线|通过后.*(?:发布|执行|上线)',body,re.I):
-            raise ValueError('页面异常或存在自动执行风险')
+        if re.search(r'Network Error|加载失败|无权限|自动执行|自动发布|自动上线|自动部署|自动触发|通过后.*(?:发布|执行|上线)',body,re.I):
+            raise ApprovalStatus('op_risk','页面异常或存在自动执行风险')
         if '管控单ID' in body:
             if field(body,'管控单ID')!=number or re.findall(r'(?m)^ *- button "你好 ([^"]+)"',body)!=[account]:
-                raise ValueError('账号或管控单编号不匹配')
+                raise ApprovalStatus('op_identity','账号或管控单编号不匹配')
             if '容器-上线单' not in body or '发单审批' not in body:
-                raise ValueError('未找到上线单发单审批')
+                raise ApprovalStatus('op_node','未找到上线单发单审批')
             section=body.split('发单审批',1)[1].split('变更状态',1)[0]
             if re.search(r'(?m)^ *- text: 已审批 *$',section) and '研发复核' in section and '审批通过' in section and not re.search('待审批|驳回|拒绝|审批不通过',section):
                 return body,'已通过'
-            if field(body,'执行方式') not in ('手动执行','手动'):
-                raise ApprovalStatus('pending','未核实手动执行方式')
+            require_manual(body)
             if ('待审批' not in section or '研发复核' not in section
                     or re.search('已审批|驳回|拒绝|审批不通过|撤销|终止',section)):
-                raise ValueError('无法核实待审批节点')
+                raise ApprovalStatus('op_node','无法核实待审批节点')
             return body,'待审批'
         if (re.findall(r'(?m)^ *- button "你好 ([^"]+)"',body)!=[account]
                 or field(body,'工单编号|工单号')!=number or field(body,'工单类型')!='上线单'
-                or field(body,'执行方式') not in ('手动执行','手动')
                 or field(body,'变更内容|变更工单详情') in ('','-','暂无数据')):
-            raise ValueError('账号、工单或手动执行方式未通过核对')
+            raise ApprovalStatus('op_identity','账号、工单或变更内容未通过核对')
+        require_manual(body)
         return body,field(body,'工单状态|审批状态')
 
     time.sleep(3)
     before,status=read()
     if status in ('已通过','审批通过','已审批通过'):
-        if read()!=(before,status):raise ValueError('工单页面已变化')
+        if read()!=(before,status):raise ApprovalStatus('op_changed','工单页面已变化')
         raise ApprovalStatus('already','页面显示已审批，不重复操作')
-    buttons=re.findall(r'(?m)^ *- button "审批通过" \[ref=(e\d+)\](?: \[cursor=pointer\])? *$',before)
+    if status not in ('待审批','审批中'):
+        raise ApprovalStatus('op_node','无法核实待审批状态')
+    scope=before
     if '管控单ID' in before:
-        section=before.split('发单审批',1)[1].split('变更状态',1)[0]
-        if len(buttons)!=1 or '[ref='+buttons[0]+']' not in section:
-            raise ApprovalStatus('pending','未找到唯一的发单审批按钮')
+        scope=review_node(before.split('发单审批',1)[1].split('变更状态',1)[0])
         field(before,'发单人')
         field(before,'创建时间')
-    if status not in ('待审批','审批中') or len(buttons)!=1:
-        raise ValueError('未找到唯一的待审批操作')
+    button=approval_button(scope)
     if preflight:preflight()
-    if read()[0]!=before:raise ValueError('工单页面已变化')
-    return read,before,buttons[0]
+    if read()[0]!=before:raise ApprovalStatus('op_changed','工单页面已变化')
+    return read,before,button
 
 
 def execute(session,number,reserve,account,preflight=None):
@@ -201,6 +239,9 @@ def process(service,task,decision,runner):
     def check():
         if not decision.get('op_approval') or decision.get('preparation_only'):raise ValueError('未授权审批')
         cfg=service.config.get()
+        if (authorized(task,cfg,decision,feedback_only=True)
+                and browser.target(task['text'],cfg['browser_pages'])!=PREFIX+link_number(task['text'])):
+            raise ApprovalStatus('op_access','未授权访问该工单页面')
         grant=authorized(task,cfg,decision)
         current=service.store.get(task['id'])
         if (not grant or runner.cancelled or service.stop_event.is_set()

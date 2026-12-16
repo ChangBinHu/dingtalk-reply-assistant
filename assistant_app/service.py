@@ -920,8 +920,8 @@ class Service:
     def approval_reply(self,task,cfg):
         decision=task['snapshot']['rule_decision']
         try:
-            number,_=op_approval.authorized(task,cfg,decision)
             result=task['action']
+            number,_=op_approval.authorized(task,cfg,decision,feedback_only=result.get('blocked') is True)
             code=result.get('feedback')
             if code=='already' and not result['blocked']:
                 expected='这个工单已经审批通过了。'

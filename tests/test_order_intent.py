@@ -70,14 +70,48 @@ class Intent(unittest.TestCase):
         self.assertTrue(op.order_workflow(private,cfg)['op_approval'])
 
     def test_group_complete_flow_with_fake_browser_and_sender(self):
+        self.run_group(' 帮忙审核',PAGE,'done',1)
+
+    def test_link_without_command(self):
+        self.run_group('',PAGE,'done',1)
+
+    def test_link_feedback(self):
+        for page,reason in [(PAGE.replace('执行方式','字段缺失'),'手动执行'),
+                            (PAGE.replace('审批通过','不通过'),'审批按钮'),
+                            (PAGE.replace('手动执行','自动发布'),'自动发布'),
+                            (PAGE.replace('你好 test','你好 someone'),'账号'),
+                            (PAGE.replace('待审批','已通过'),'已经审批通过')]:
+            with self.subTest(reason=reason):
+                self.run_group('',page,reason,0)
+
+    def test_bare_link_scope(self):
+        import time
+        from assistant_app.action_rules import validate_rules
+        rule=fixtures.rule(kind='all',target='',op_account='test',op_group_mentions=True,op_link_only=True,op_reply=True,capability='auto',project_id='',keywords=['op.yukework.com'])
+        for bad in [dict(op_reply=False),dict(kind='private',op_group_mentions=False,op_all_private=True),dict(op_link_only='true')]:
+            with self.assertRaises(ValueError):validate_rules([dict(rule,**bad)],[])
+        def run(text,kind='group',direct=True,allow=True):
+            rules=validate_rules([dict(rule,op_link_only=allow)],[])
+            snap=dict(incoming_sender='peer',direct_mention=direct,incoming_revision=op.fingerprint(rules))
+            task=dict(fixtures.message(text=text,kind=kind,target='peer'),snapshot=snap,version=1,created=time.time())
+            cfg=dict(action_rules=rules,listen_at=True,private_mode='all',browser_pages=['*'])
+            return (op.order_workflow(task,cfg) or {}).get('op_approval',False)
+        self.assertTrue(run(URL+' @同事'))
+        self.assertFalse(run('@同事 '+URL,allow=False))
+        self.assertFalse(run(URL,kind='private'))
+        self.assertFalse(run('@同事 '+URL,direct=False))
+        for text in ['@同事 '+URL+' 暂缓','@所有人 '+URL,'@同事 @别人 '+URL,'@同事 '+URL+' '+URL,'@同事 '+URL+' 只查看','@同事 '+URL+'?a=1']:
+            self.assertFalse(run(text))
+
+    def run_group(self,suffix,page,expected,clicks):
         from assistant_app.dingtalk import AT,parse_event
         case=fixtures.RuleFlowTests()
         case.setUp()
         self.addCleanup(case.tearDown)
         service=case.service
-        r=fixtures.rule(op_account='test',op_group_mentions=True,op_reply=True,kind='all',target='',capability='auto',project_id='',keywords=['op.yukework.com'])
+        r=fixtures.rule(op_account='test',op_group_mentions=True,op_reply=True,op_link_only=True,kind='all',target='',capability='auto',project_id='',keywords=['op.yukework.com'])
         service.config.save(dict(service.config.get(),listen_at=True,browser_pages=['*'],action_rules=[r]))
-        msg=parse_event(dict(type=AT,conversation_id='group',sender_open_dingtalk_id='peer',message_id='m',content='@同事 '+URL+' 帮忙审核'))
+        msg=parse_event(dict(type=AT,conversation_id='group',sender_open_dingtalk_id='peer',message_id='m',content='@同事 '+URL+suffix))
         from datetime import datetime
         messages=[dict(conversationId='group',senderId='peer',messageId='m',text=msg['text'],createTime=datetime.now().strftime('%Y-%m-%d %H:%M:%S'))]
         service.conversation_cache.get=lambda *a,**k:dict(url='dingtalk://chat?openConversationId=group')
@@ -86,12 +120,14 @@ class Intent(unittest.TestCase):
             model.return_value.complete.return_value=dict(intent='approve',evidence='帮忙审核')
             clock.sleep.return_value=None
             call=ctor.return_value.__enter__.return_value.call
-            call.side_effect=[snap(PAGE)]*3+['',snap(PAGE.replace('待审批','已通过'))]
+            call.side_effect=[snap(page)]*3+['',snap(page.replace('待审批','已通过'))]
             service.receive(msg,'corp:me','own')
             task=service.store.list()[0]
             case.start(service.config.get()['action_rules'])
-            done=case.wait_for(task['id'],'sent')
-            self.assertEqual(done['draft'],'done')
+            done=case.wait_for(task['id'],'sent' if clicks or '已通过' in page else 'action_replied')
+            self.assertIn(expected,service.sender.call_args.args[0]['draft'])
+            service.sender.assert_called_once()
+            if not suffix:model.assert_not_called()
             self.assertEqual(done['snapshot']['automatic_delivery']['sender'],'peer')
             self.assertEqual(service.sender.call_args.args[0]['target'],'group')
-            self.assertEqual(sum(c.args[0]=='browser_click' for c in call.call_args_list),1)
+            self.assertEqual(sum(c.args[0]=='browser_click' for c in call.call_args_list),clicks)

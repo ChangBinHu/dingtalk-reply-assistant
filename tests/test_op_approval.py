@@ -181,6 +181,8 @@ class Approval(unittest.TestCase):
             s=ctor.return_value.__enter__.return_value
             case.start(rules)
             for i,(body,expected,status) in enumerate([
+                (PAGE.replace('执行方式','审批方式'),'需要人工确认','action_replied'),
+                (PAGE.replace('审批通过','通过并发布'),'需要人工确认','action_replied'),
                 ('- alert: Network Error','页面暂时没能加载完整','action_replied'),
                 ('- alert: 无权限','没有所需的访问权限','action_replied'),
                 (PAGE.replace('待审批','已通过'),'已经审批通过','sent')]):
@@ -189,5 +191,5 @@ class Approval(unittest.TestCase):
                 service.wake.set()
                 case.wait_for(t['id'],status)
                 self.assertIn(expected,service.sender.call_args.args[0]['draft'])
-            self.assertEqual(service.sender.call_count,3)
+            self.assertEqual(service.sender.call_count,5)
             self.assertFalse(any(c.args[0]=='browser_click' for c in s.call.call_args_list))

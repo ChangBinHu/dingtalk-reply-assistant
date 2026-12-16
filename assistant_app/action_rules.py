@@ -27,18 +27,19 @@ def validate_rules(rules,projects):
                     for x in recipients):
                 raise ValueError('请填写具体的进度汇总私聊 ID，最多 50 个')
             if not recipients:rule.pop('progress_recipients')
-        if isinstance(rule,dict) and ('op_all_private' in rule or 'op_reply' in rule or 'op_group_mentions' in rule):
-            if not rule.get('op_account') or any(type(rule.get(k,False)) is not bool for k in ('op_all_private','op_reply','op_group_mentions')):
+        if isinstance(rule,dict) and ('op_all_private' in rule or 'op_reply' in rule or 'op_group_mentions' in rule or 'op_link_only' in rule):
+            if not rule.get('op_account') or any(type(rule.get(k,False)) is not bool for k in ('op_all_private','op_reply','op_group_mentions','op_link_only')):
                 raise ValueError('请明确配置 OP 审批授权及回执')
         if isinstance(rule,dict) and 'op_account' in rule:
             if (not isinstance(rule['op_account'],str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{2,64}',rule['op_account'])
                     or rule.get('mode')!='auto' or (rule.get('kind') in ('all','group'))!=bool(rule.get('op_group_mentions'))
                     or (rule.get('op_group_mentions') and rule.get('op_all_private'))
+                    or (rule.get('op_link_only') and not (rule.get('op_group_mentions') and rule.get('op_reply')))
                     or rule.get('capability') not in ('auto','context')
                     or not isinstance(rule.get('target'),str) or '*' in rule['target']
                     or (not rule.get('op_group_mentions') and (rule['target']!='' if rule.get('op_all_private') else not rule['target'].strip()))):
                 raise ValueError('请核对 OP 登录名、自动处理能力和当前会话范围的审批授权')
-        if not isinstance(rule,dict) or set(rule)-{'progress_recipients','op_account','op_all_private','op_reply','op_group_mentions'}!=fields|options.keys():raise ValueError('处理规则字段不完整')
+        if not isinstance(rule,dict) or set(rule)-{'progress_recipients','op_account','op_all_private','op_reply','op_group_mentions','op_link_only'}!=fields|options.keys():raise ValueError('处理规则字段不完整')
         if not isinstance(rule['id'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',rule['id']) or rule['id'] in ids:raise ValueError('规则ID无效或重复')
         ids.add(rule['id'])
         if type(rule['enabled']) is not bool or rule['mode'] not in MODES or rule['kind'] not in {'all','private','group'} or rule['capability'] not in CAPABILITIES:raise ValueError('规则类型或开关无效')

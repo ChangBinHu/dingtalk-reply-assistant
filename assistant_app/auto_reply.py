@@ -79,6 +79,14 @@ def clarify(task,model):
 # Only host-defined statuses can use these messages. Never quote diagnostics,
 # model-generated drafts, identifiers or links in an automatic failure notice.
 FEEDBACK={
+    'op_manual':'没法确认这张单是否手动执行，未提交审批，需要人工确认。',
+    'op_button':'没有找到唯一可用的审批按钮，未提交审批，需要人工确认。',
+    'op_identity':'审批账号或工单信息未通过核对，未提交审批，请人工核实。',
+    'op_changed':'核查期间工单页面发生变化，未提交审批，请核实最新状态。',
+    'op_risk':'无法排除审批后自动发布或执行的风险，未提交审批，请人工核实。',
+    'op_node':'无法确认当前是否待我审批，未提交审批，请核实审批节点。',
+    'op_fields':'工单关键信息缺失或有多个匹配项，未提交审批，请人工核实。',
+    'op_access':'这边尚未授权访问工单页面，未提交审批，请人工核实。',
     'failed':'这次没能处理完成，需要人工核实一下。',
     'page':'页面暂时没能加载完整，还没核实到结果。',
     'denied':'这边没有所需的访问权限，暂时没法核实。',
