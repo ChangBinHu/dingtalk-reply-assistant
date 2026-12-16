@@ -2,7 +2,12 @@
 import hashlib
 import json
 import re
+import threading
+import time
+
 from .local_codex import routing_catalog
+
+RULE_SECONDS = 30
 
 AUTO_MODES={'auto','answer'}
 MODES={'manual','ignore'} | AUTO_MODES
@@ -138,15 +143,27 @@ ROUTING_HINT = (
 )
 
 
-def semantic_decide(task,rules,projects,context=(),model=None,model_name=''):
+def unavailable_decision(base,task,eligible,reason):
+    # Only a read-only preparation hint. Never derive grants from text.
+    simple = (task.get('source')=='live' and not task.get('project_id')
+              and not task.get('previous_turn') and not task.get('snapshot',{}).get('batch')
+              and all(rule['mode'] in AUTO_MODES for rule in eligible)
+              and re.fullmatch(r'(?:小助[，, ]*)?(?:请|麻烦)?(?:帮我|帮忙)?'
+                               r'(?:审核|审批|核对|检查|查询|查一下|查下|排查)'
+                               r'[一-龥 ]{0,14}[a-zA-Z0-9_][a-zA-Z0-9_.-]{1,100}[。！!]?',task['text']))
+    return dict(base,prepare_required=True,local_preparation=bool(simple),reason=reason)
+
+
+def semantic_decide(task,rules,projects,context=(),model=None,model_name='',progress=None):
     from .analysis import Codex, object_schema, STRING, TransientCodexError
     base=dict(decide(task,[]),revision=fingerprint(rules))
     eligible=candidates(task,rules)
+    client=None
     if not eligible:return dict(base,no_rule_match=task.get('source')=='live')
     if any(not r['description'].strip() for r in eligible):return dict(base,prepare_required=True,reason='规则缺少适用场景，请补充后确认')
     schema=object_schema({'rules':{'type':'array','items':object_schema({
         'id':STRING,'match':{'type':'string','enum':['yes','no','uncertain']},
-        'evidence':STRING,'reason':STRING,'business_write':{'type':'boolean'},'question_match':{'type':'boolean'},'live_query':{'type':'boolean'},
+        'evidence':STRING,'reason':STRING,'self_contained':{'type':'boolean'},'business_write':{'type':'boolean'},'question_match':{'type':'boolean'},'live_query':{'type':'boolean'},
         'operations':{'type':'array','items':object_schema({'capability':STRING,'project_id':STRING})}})}})
     try:
         prompt=(
@@ -157,6 +174,7 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name=''):
             'question_match单独判断该条免审核规则的适用场景是否明确允许向原发件人追问必要非敏感信息；'
             '业务操作能否执行不影响此项。auto_reply未开、场景不匹配、沟通权限不确定或无证据时必须false。'
             '即使match为uncertain，question_match为true时也必须给出逐字原文证据。'
+            'self_contained仅当本条原文已给出明确操作和唯一对象，不依赖上文、图片、引用或其他信息即可作为核查目标时为true。reason限20字。'
             'business_write表示原请求是否要求改变外部业务状态（审批、改配置、发布等）。仅询问操作方法、查询状态为false。'
             '逐条返回yes/no/uncertain；信息不足必须uncertain。yes的evidence必须逐字摘录当前消息中支持匹配的文字。'
             'mode 为 answer 表示自动应答，只读查询并回复，只能选择 context、local、inspect。写入请求仍标记 business_write，不得声称已完成。'
@@ -167,13 +185,24 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name=''):
             '不发送消息、不执行命令、不应用补丁、不上线。ignore规则operations为空。每个候选规则必须返回一次。只输出JSON。\n'+json.dumps(dict(
                 tools=routing_catalog(),message=task['text'],previous_turn=task.get('previous_turn'),context=context,rules=[{k:r.get(k) for k in ('id','description','instructions','completion','mode','capability','project_id','auto_reply')} for r in eligible],
                 projects=[{k:p.get(k,'') for k in ('id','name','description','kind','keywords')} for p in projects]),ensure_ascii=False))
-        client=model or Codex(model_name)
-        try:
-            result=client.complete(prompt,schema)
-        except TransientCodexError:
-            import time
-            time.sleep(3)
-            result=client.complete(prompt,schema)
+        if model is not None:
+            result=model.complete(prompt,schema)
+        else:
+            client=Codex(model_name)
+            client.routing=True
+            client.on_progress=progress
+            # One wall-clock budget covers gate contention, CLI fallback,
+            # rate-limit backoff and inference. Never retry the whole budget.
+            client.deadline=time.monotonic()+RULE_SECONDS
+            timer=threading.Timer(RULE_SECONDS,client.cancel)
+            timer.daemon=True
+            timer.start()
+            try:
+                result=client.complete(prompt,schema)
+            finally:
+                timer.cancel()
+            if client.cancelled.is_set() or time.monotonic()>=client.deadline:
+                return unavailable_decision(base,task,eligible,'规则匹配超时，保留人工确认')
         rows=result['rules']
         if not isinstance(rows,list) or len(rows)!=len(eligible):raise ValueError('模型未完整判断规则')
         by_id={r['id']:r for r in rows}
@@ -201,6 +230,11 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name=''):
         if any(r['mode'] in AUTO_MODES and x.get('business_write') is True for r,x in matched):
             if len(matched)==1 and not uncertain and matched[0][0]['mode']=='auto' and matched[0][0].get('op_account'):
                 base['approval_rule']=matched[0][0]['id']
+            if (len(matched)==1 and not uncertain and not base.get('approval_rule')
+                    and matched[0][1].get('self_contained') is True
+                    and not task.get('previous_turn') and not task.get('snapshot',{}).get('batch')
+                    and not task.get('project_id') and 1<=len(task['text'])<=500):
+                base['reuse_goal']=True
             return dict(base,prepare_required=True,reason='业务操作需人工确认',
                         confirmed_write_request=not uncertain and all(r['mode'] in AUTO_MODES for r,_ in matched))
         if uncertain:return dict(base,prepare_required=True,reason='适用场景不明确，交给人工确认')
@@ -220,9 +254,13 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name=''):
             capability=ops[0]['capability'] if len(ops)==1 else 'auto',project_id=ops[0]['project_id'] if len(ops)==1 else '',
             instructions=rule['instructions'],completion=rule['completion'],operations=ops,
             live_query=any(r.get('live_query',False) for _,r in matched),reason='按适用场景匹配：'+rule['name'],match_evidence=row['evidence'])
-    except TransientCodexError as error:
-        return dict(base,prepare_required=True,reason='规则判断重试失败：'+str(error))
-    except RuntimeError:
+    except RuntimeError as error:
+        if client is not None and (client.cancelled.is_set() or time.monotonic()>=client.deadline):
+            return unavailable_decision(base,task,eligible,'规则匹配超时，保留人工确认')
+        if '限流' in str(error) or '429' in str(error):
+            return unavailable_decision(base,task,eligible,'规则匹配遇到模型限流，保留人工确认')
+        if isinstance(error,TransientCodexError):
+            return unavailable_decision(base,task,eligible,'规则判断失败：'+str(error))
         return dict(base,prepare_required=True,reason='Codex 未能完成规则判断，请检查登录和模型状态')
     except Exception:
         base.pop('question_rule',None)

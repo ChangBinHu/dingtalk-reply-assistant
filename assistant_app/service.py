@@ -10,10 +10,10 @@ from urllib.parse import urlsplit, parse_qs
 from .memory import Memory, classify_reply
 from .dingtalk import own_open_id, recent_reply_messages
 
-from .analysis import Analyzer, Codex, MAX_CODEX_CALLS, _CODEX_SLOTS
-from . import message_batch, auto_reply, sop, business_evidence, op_approval
+from .analysis import model_budget, Analyzer, Codex, MAX_CODEX_CALLS, _CODEX_SLOTS
+from . import message_batch, auto_reply, sop, business_evidence, op_approval, owner_review
 from .action_tasks import ActionRunner
-from .action_rules import AUTO_MODES, trial_decision, decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
+from .action_rules import candidates, preparation_decision, AUTO_MODES, trial_decision, decide as decide_rules, semantic_decide, plan_default_action, revalidate, fingerprint as rule_fingerprint
 import json
 from .style_summary import StyleSummary
 from .style_history import StyleHistory
@@ -68,6 +68,7 @@ class Service:
         self.sender = sender or send_message
         self.analyzer = analyzer or Analyzer()
         self.rule_planner = semantic_decide
+        self.rule_progress = {}
         self.action_lock = threading.Lock()
         self.analysis_jobs = {}  # task ID -> (analyzer, thread)
         self.busy_senders = set()  # ordinary action execution only
@@ -537,6 +538,25 @@ class Service:
                 return False
             return True
 
+    def match_rules(self, task, cfg, timings):
+        started=time.monotonic()
+        task_id=task['id']
+        events=[]
+        def progress(label):
+            elapsed=round(time.monotonic()-started,2)
+            events.append(dict(stage=label,at=elapsed))
+            self.rule_progress[task_id]=(label,started)
+        progress('筛选候选规则')
+        try:
+            options=dict(model_name=cfg.get('model',''))
+            if self.rule_planner is semantic_decide:
+                options['progress']=progress
+            return self.rule_planner(task,cfg['action_rules'],cfg['projects'],self.store.context(task),**options)
+        finally:
+            self.rule_progress.pop(task_id,None)
+            timings.update(seconds=round(time.monotonic()-started,2),events=events)
+
+    @model_budget(90,'消息分析')
     def analyze_one(self, task, analyzer):
         try:
             if task['source'] == 'live' and is_acknowledgement(task['text']):
@@ -551,6 +571,7 @@ class Service:
             incoming=task['snapshot']
             fresh=(task['version']==(2 if incoming.get('batch') else 1) and task['source']=='live' and incoming.get('incoming_sender')
                    and incoming.get('incoming_revision')==revision and auto_reply.monitored(cfg,task))
+            timings=dict(before=round(max(0,time.time()-task['created']),2))
             preview=None
             if task['source']=='sample' and task['profile'] and rules:
                 # Only the pure matcher sees a hypothetical private chat. No sender or delivery target.
@@ -568,7 +589,7 @@ class Service:
                     self.store.finish_analysis(task['id'],dict(summary=title,action_plan=plan),
                         dict(trial_mode='tools',rule_decision=decision,rule_preview=preview))
                     return
-                match=self.rule_planner(probe,rules,cfg['projects'],self.store.context(task),model_name=cfg.get('model',''))
+                match=self.match_rules(probe,cfg,timings)
                 ids=match.get('rule_ids',[])
                 preview=dict(name='、'.join(r['name'] for r in rules if r['id'] in ids) or match['reason'],
                              reply=bool(match.get('question_rule') or any(r['id'] in ids and r.get('auto_reply') for r in rules)))
@@ -585,12 +606,33 @@ class Service:
                 self.store.finish_analysis(task['id'],dict(summary=title,action_plan=plan),
                                            dict(incoming,rule_decision=approval))
                 return
+            key=owner_review.config_key(task['text'])
+            if (key and fresh and not incoming.get('batch') and not task['project_id']
+                    and owner_review.browser.target(owner_review.URL,cfg.get('browser_pages',[]))==owner_review.URL
+                    and all(r['mode']=='auto' and r['capability'] in ('auto','context')
+                            for r in candidates(task,rules))):
+                # This fixed read has no semantic rule grant and cannot send or submit.
+                title='核查服务配置 '+key
+                plan=dict(title=title,goal=task['text'],missing=[],keywords=[key])
+                decision=preparation_decision(task,dict(revision=revision,reason='服务配置直查，仅核查不提交'),plan)
+                decision.update(auto_pending=True,review_lookup=True,
+                    instructions='按配置键精确查询审核列表，用审核单号读取详情。',
+                    completion='交叉核对申请、配置和状态，仅保留核查结果和草稿。')
+                plan['workflow']=decision
+                timings.update(seconds=0,events=[dict(stage='服务配置直查',at=0)])
+                task=self.store.start_analysis(task['id'],'',rule_timing=timings)
+                self.store.finish_analysis(task['id'],dict(summary=title,action_plan=plan),
+                                           dict(incoming,rule_decision=decision,rule_timing=timings))
+                return
             previous=None
             if fresh and any(r['continuous'] and auto_reply.permits(r,task) and
                              (not r['keywords'] or not all(k.casefold() in task['text'].casefold() for k in r['keywords'])) for r in rules):
                 previous=auto_reply.previous_turn(self.store,task,rules,revision)
                 if previous:task['previous_turn']=previous
-            decision=self.rule_planner(task,cfg['action_rules'],cfg['projects'],self.store.context(task),model_name=cfg.get('model',''))
+            # Samples already ran a hypothetical private match. They never
+            # receive any live rule grant.
+            decision=(dict(decide_rules(task,[]),revision=revision) if preview
+                      else self.match_rules(task,cfg,timings))
             if decision['mode'] in AUTO_MODES or decision['mode']=='ignore':
                 try:
                     account=self.account_cache.get(cfg['profile'],fresh=True)
@@ -612,7 +654,10 @@ class Service:
                         decision.update(auto_reply=True,handoff=rule['handoff'])
                         break
             project_id=decision['project_id'] if decision['mode'] in AUTO_MODES else task['project_id']
-            task = self.store.start_analysis(task['id'], project_id)
+            task = self.store.start_analysis(task['id'], project_id,rule_timing=timings)
+            cfg['_reuse_goal']=bool(decision.get('prepare_required') and not previous and (
+                decision.get('local_preparation') or
+                (decision.get('reuse_goal') and decision.get('confirmed_write_request'))))
             cfg['_auto_rule']=decision if decision['mode'] in AUTO_MODES else None
             cfg['_action_rule']=decision if decision.get('instructions') or decision.get('question_rule') else None
             account = self.identity
@@ -637,7 +682,7 @@ class Service:
                 self.store.needs_project(task['id'])
                 return
             project_id, answer, snapshot = result
-            snapshot = dict(snapshot)
+            snapshot = dict(snapshot,rule_timing=timings)
             if preview:
                 snapshot['rule_preview']=preview
                 if (match.get('confirmed_write_request') or match['mode'] in AUTO_MODES) and snapshot.get('trial_mode')=='manual':
@@ -746,7 +791,7 @@ class Service:
             except Exception:
                 self.hold_auto_action(task,'自动处理未能启动（规则、账号、项目或目标发生变化），请人工确认')
 
-    def start_action(self, task_id, version, project_id, goal=None, automatic=False, *, followup=None):
+    def start_action(self, task_id, version, project_id, goal=None, automatic=False, *, followup=None, review_nonce=None, discussion_nonce=None):
         if followup is not None:
             if automatic or not isinstance(followup, str) or not 1 <= len(followup.strip()) <= 4000:
                 raise ValueError('请输入 1～4000 字的讨论内容')
@@ -766,6 +811,25 @@ class Service:
             if not approval and sender_key in self.busy_senders:
                 raise ActionBusy('该用户的上一条消息正在处理，请稍后重试')
             if task['version']!=version or task['status'] not in {'action_ready','action_failed','action_blocked','action_replied','action_done'}:raise Conflict('任务已变化，请刷新')
+            ticket = None
+            classify_review = False
+            if review_nonce is not None:
+                if automatic or followup is not None or task['status']!='action_blocked':
+                    raise ValueError('请重新核查审核目标')
+                ticket = owner_review.confirmation(task,review_nonce)
+                record = ticket['record']
+                review_target = (record['id'],record['key'])
+                followup = f"确认本次审核通过 ID {record['id']} · {record['key']}"
+            else:
+                review_target,ticket = owner_review.route(task,followup,discussion_nonce)
+                if (not review_target and discussion_nonce and not automatic
+                        and task['status']=='action_blocked'
+                        and task['action'].get('business_operation')=='owner_review'
+                        and owner_review.semantic_candidate(followup)):
+                    ticket = owner_review.confirmation(task,discussion_nonce)
+                    record = ticket['record']
+                    review_target = record['id'],record['key']
+                    classify_review = True
             if task['status']=='action_done' and not followup:raise Conflict('请填写讨论内容')
             if followup:
                 project_id=project_id or task['project_id']
@@ -806,9 +870,18 @@ class Service:
             plan['allow_patch']=capability=='patch' or any(op['capability']=='patch' for op in operations)
             if workflow and (not workflow.get('instructions') or not workflow.get('completion')):raise ValueError('请补充规则处理步骤和完成标准后重新分析')
             plan['execution_mode']='auto' if automatic else 'manual'
+            if (not review_target and not followup and goal is None and task['source']=='live'
+                    and workflow.get('review_lookup') and workflow.get('preparation_only')
+                    and capability=='context' and owner_review.config_key(task['text'])):
+                review_target=(None,owner_review.config_key(task['text']))
+            plan.pop('owner_review_stage',None)
+            if review_target:
+                plan['owner_review_stage']='intent' if classify_review else 'confirm' if ticket else 'check'
             analysis['action_plan']=plan
             task=self.store.start_action(task_id,version,project_id,analysis,followup=followup)
             runner=ActionRunner()
+            if ticket and not classify_review:
+                runner.review_submitting=True
             runner.browser_pages=cfg.get('browser_pages',[])
             if task['source']=='live' and runner.browser_pages and workflow.get('preparation_only') and capability=='context':
                 runner.related_page=lambda:self.related_page(task,cfg)
@@ -819,8 +892,27 @@ class Service:
                 else:
                     self.busy_senders.remove(sender_key)
 
+            @model_budget(100,'待办分析')
             def execute():
                 try:
+                    if review_target:
+                        if classify_review:
+                            runner.record('正在判断是否同意通过当前审核单')
+                            runner.active=Codex(cfg.get('model',''))
+                            if not owner_review.semantic_consent(followup,runner.active):
+                                result=dict(blocked=True,reply='',business_operation='owner_review',
+                                            summary='未确认通过意图，本次未提交审核',review_ticket=ticket,
+                                            findings=f"当前申请 ID {review_target[0]} · {review_target[1]}。后台通过后会触发审核通知。")
+                                self.store.finish_action(task_id,task['version'],dict(result,trace=runner.trace()))
+                                return
+                            with self.action_lock:
+                                if runner.cancelled:
+                                    return
+                                runner.review_submitting=True
+                        result=owner_review.process(self,task,runner,review_target,ticket)
+                        result['trace']=runner.trace()
+                        self.store.finish_action(task_id,task['version'],result)
+                        return
                     if automatic and (decision.get('op_inquiry') or (task['source']=='sample'
                             and task['snapshot'].get('rule_preview',{}).get('operation')=='order')):
                         if self.knowledge_profile(fresh=True)!=task['profile']:
@@ -870,7 +962,9 @@ class Service:
                             query='\n'.join([task['text'],plan.get('title',''),*turns[-3:]])
                             selector=Codex(cfg.get('model',''))
                             runner.active=selector
-                            reference=self.sops.select(scope,query,selector)
+                            if hasattr(runner,'record'):runner.record('正在匹配 SOP…')
+                            with model_budget(10,'SOP 匹配'):
+                                reference=self.sops.select(scope,query,selector)
                             if getattr(runner,'cancelled',False):
                                 raise RuntimeError('处理已取消')
                             if reference and task['source']=='live' and runner.browser_pages and capability=='context':
@@ -892,6 +986,7 @@ class Service:
                         observations=getattr(runner,'observations',[])
                         verifier=Codex(cfg.get('model',''))
                         runner.active=verifier
+                        if hasattr(runner,'record'):runner.record('正在核对业务结论…')
                         result=business_evidence.guard(request,result,observations,verifier)
                         if getattr(runner,'cancelled',False):
                             raise RuntimeError('处理已取消')
@@ -950,7 +1045,11 @@ class Service:
         if delay:
             return f'模型限流，{delay} 秒后重试'
         if task['status'] == 'queued':
-            return '匹配规则中'
+            progress=self.rule_progress.get(task['id'])
+            if progress:
+                label,started=progress
+                return f'{label} · {int(time.monotonic()-started)}秒'
+            return '核对账号与规则'
         return ''
 
     def action_progress(self, task_id):
@@ -959,8 +1058,10 @@ class Service:
 
     def cancel_action(self, task_id, version):
         with self.action_lock:
-            result=self.store.fail_action(task_id,version,'已取消处理；未应用改动，可手动重试')
             job=self.action_jobs.get(task_id)
+            if job and getattr(job[0],'review_submitting',False) is True:
+                raise Conflict('审核已确认，正在核查提交结果，请勿重复操作')
+            result=self.store.fail_action(task_id,version,'已取消处理；未应用改动，可手动重试')
             if job:job[0].cancel()
             return result
 
@@ -1022,6 +1123,7 @@ class Service:
                                             error='审批反馈或会话核验失败，未自动回复')
         return self.deliver(claimed)
 
+    @model_budget(20,'自动回复校验')
     def automatic_reply(self, task, cfg, observations=()):
         decision=task['snapshot']['rule_decision']
         def hold(reason):

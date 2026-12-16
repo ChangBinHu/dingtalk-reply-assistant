@@ -1,5 +1,7 @@
 """Click-authorized code inspection and validated patch generation; never apply or execute."""
 import ast
+from contextvars import copy_context
+from .analysis import remaining
 from concurrent.futures import ThreadPoolExecutor
 import difflib
 import hashlib
@@ -96,7 +98,7 @@ class ActionRunner:
                 if attempt==2:raise RuntimeError(f'{exc}，已自动重试 2 次') from None
                 delay=(8,20)[attempt] if '限流' in str(exc) else (3,8)[attempt]
                 self.record(f'{exc}，等待 {delay} 秒后自动重试（{attempt+1}/2）')
-                if self.stop_retry.wait(delay):raise RuntimeError('处理已取消') from None
+                if self.stop_retry.wait(remaining(delay)):raise RuntimeError('处理已取消') from None
 
     def replan(self, task, project, projects, rules, model_name):
         from .action_rules import fingerprint, plan_default_action
@@ -190,7 +192,8 @@ class ActionRunner:
 
             if readonly:
                 with ThreadPoolExecutor(max_workers=len(operations)) as pool:
-                    results=list(pool.map(execute,operations))
+                    jobs=[pool.submit(copy_context().run,execute,op) for op in operations]
+                    results=[job.result() for job in jobs]
             else:
                 results=[]
                 for op in operations:

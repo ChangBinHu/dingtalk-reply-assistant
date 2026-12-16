@@ -257,8 +257,13 @@ class Store:
                        (*changes.values(), task_id))
             return self.detail(db, task_id)
 
-    def start_analysis(self, task_id, project_id):
-        return self.update(task_id, {'queued'}, {'status': 'analyzing', 'project_id': project_id, 'error': ''})
+    def start_analysis(self, task_id, project_id, *, rule_timing=None):
+        changes={'status':'analyzing','project_id':project_id,'error':''}
+        if rule_timing is not None:
+            task=self.get(task_id)
+            changes['snapshot']=json.dumps(dict(task['snapshot'],rule_timing=rule_timing),ensure_ascii=False)
+            return self.update(task_id,{'queued'},changes,task['version'])
+        return self.update(task_id,{'queued'},changes)
 
     def finish_analysis(self, task_id, analysis, snapshot):
         reply = analysis.get('reply', '').strip()

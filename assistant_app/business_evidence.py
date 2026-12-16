@@ -1,7 +1,7 @@
 """Check generated status claims against this run's observations, never against SOPs."""
 import json
 import re
-from .analysis import object_schema, STRINGS
+from .analysis import model_budget, object_schema, STRINGS
 from .chat_knowledge import SENSITIVE
 
 STATE = r'(?:审批|审核|批准|通过|驳回|拒绝|上线|发布|部署|生效|提交|付款|支付|到账|退款|撤销|开通|完成|执行|处理|发货|签收|关闭|修改|配置|更新|删除|发送|合并|修复|回滚|取消|解决|创建|验证|发版)'
@@ -13,6 +13,7 @@ UNKNOWN='目前还无法核实这项业务的实际状态。'
 SECRET=re.compile(r'(?i)bearer\s+|(?:token|password|cookie|secret|authorization|api[_-]?key)["\s]*[:=]|-----BEGIN')
 
 
+@model_budget(12,'业务结论校验')
 def verified(message,draft,observations,model):
     # No raw observations or review quotes are written to the task database.
     sources=[s[:8000] for s in observations if isinstance(s,str) and s.strip()
@@ -38,6 +39,7 @@ def verified(message,draft,observations,model):
             and all(isinstance(q,str) and len(q.strip())>=4 and any(q in s for s in sources) for q in quotes))
 
 
+@model_budget(12,'业务结论校验')
 def guard(task,result,observations,model):
     draft=result.get('reply','')
     if not draft or result.get('fallback_reply'):

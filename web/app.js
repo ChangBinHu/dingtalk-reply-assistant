@@ -76,7 +76,16 @@ function renderDetail() {
   const decision=t.snapshot?.rule_decision;
   const preview=t.source==='sample'&&t.snapshot?.rule_preview;
   if(preview)body.append(el('p','notice','私聊模拟 · '+preview.name+' · '+(preview.inquiry?'审批意图不明确，仅核查并生成草稿':preview.reply?'可模拟自动回复，实际发送仍需校验':'无自动回复授权')+'。仅只读核查，不提交审批或发送消息。'));
+  else if(t.analysis?.action_plan?.owner_review_stage==='check')body.append(el('p','muted','服务配置直查 · 只读核对审核列表和详情，不提交或发送消息'));
+  else if(t.analysis?.action_plan?.owner_review_stage)body.append(el('p','muted','本轮由本人发起服务配置审核 · 仅处理当前申请，不发布或代发回复'));
   else if(decision)body.append(el('p','notice','处理规则：'+({auto:'自动处理',answer:'自动应答',ignore:'直接忽略',manual:'人工确认'}[decision.mode]||'人工确认')+' · '+decision.reason));
+  const timing=t.snapshot?.rule_timing;
+  if(timing?.events?.length){
+    const log=el('details');
+    log.append(el('summary','muted','匹配前 '+timing.before+' 秒 · 规则匹配 '+timing.seconds+' 秒'+(t.snapshot.reused_rule_goal?' · 已复用处理目标':'')));
+    for(const step of timing.events)log.append(el('p','muted','第 '+step.at+' 秒 · '+step.stage));
+    body.append(log);
+  }
   const delivery=t.snapshot?.automatic_delivery;
   if(t.status==='action_replied'&&delivery?.send_uuid&&delivery.send_uuid===t.reply_history?.at(-1)?.send_uuid)
     body.append(el('p','notice',delivery.kind==='clarification'?'已自动追问 · 等待补充':'已自动回复已核实的部分 · 待办保留'));
@@ -289,7 +298,36 @@ function renderDiscussion(t,body) {
       }
     }
     const row=el('div','actions'),submit=el('button','primary',first?'开始处理':'继续对话 & 执行');
-    row.append(el('span','muted push-left','仅执行已授权的核查和分析，更新方案与草稿。不会修改配置、审批、上线或发送消息。'));
+    const reviewUrl='https://crushieadmin.yukework.com/static/fe-crushie-admin/#/others/content-review';
+    const reviewContext=t.source==='live'&&(t.action?.business_operation==='owner_review'||entries.some(e=>e.role==='user'&&e.text.includes(reviewUrl)));
+    const ticket=t.action?.review_ticket;
+    if(t.source==='live'&&ticket&&t.status==='action_blocked'){
+      const r=ticket.record;
+      const approve=el('button','primary','确认通过 ID '+r.id);
+      const link=el('a','','在后台核对变更');
+      link.href=reviewUrl;link.target='_blank';link.rel='noopener noreferrer';
+      const controls=el('div','actions');
+      controls.append(link,approve);
+      panel.append(el('p','notice',t.action.findings+' 核查后 5 分钟内，表示同意处理（如「可以处理」「确认没问题」）即直接通过此单。过期后仅重新核查。'),controls);
+      approve.onclick=action(async()=>{
+        if(input.value.trim()||dirty){toast('请先处理未提交的输入或草稿');return;}
+        if(!confirm('使用 '+r.account+' 通过 '+r.submitter+' 提交的 '+r.key+'（ID '+r.id+'）？仅审核一次，不发布。后台会触发审核通知，钉小助不代发回复。'))return;
+        approve.disabled=true;
+        try{
+          const updated=await api('/api/tasks/'+t.id+'/confirm-review',{version:t.version,nonce:ticket.nonce});
+          if(selected===t.id){current=updated;renderDetail();await refresh();}
+        }finally{approve.disabled=false;}
+      });
+    }
+    if(reviewContext&&t.status!=='action_done'){
+      const check=el('button','secondary',ticket?'重新核查审核单':'核查服务配置审核单');
+      check.onclick=action(()=>{if(input.value.trim()){input.focus();return;}input.value='重新核查审核单';return run();});
+      row.append(check);
+    }
+    row.append(el('span','muted push-left',ticket?
+      '表示同意处理将直接提交 ID '+ticket.record.id+' · '+ticket.record.key+'。仅查看状态请点「重新核查审核单」。':t.source==='live'?
+      '讨论默认只核查。提供 Crushie 内容审核地址并输入「直接审核吧」，核对申请后可确认通过。钉小助不发布、不代发回复。':
+      '试运行仅核查，不提交审核或发送消息。'));
     async function run(retry=false){
       const text=retry?'':input.value.trim();
       if(!text&&!retry&&(!first||plan.missing?.length||!plan.goal)){input.focus();toast('请先填写补充信息或问题');return;}
@@ -301,7 +339,7 @@ function renderDiscussion(t,body) {
       const pending=thinkingLine('正在提交，核对账号和任务状态…',Date.now()/1000);
       panel.insertBefore(pending,input);
       try {
-        const updated=await api('/api/tasks/'+t.id+(text?'/discuss':'/start-action'),{version:t.version,project_id,text});
+        const updated=await api('/api/tasks/'+t.id+(text?'/discuss':'/start-action'),{version:t.version,project_id,text,discussion_nonce:text&&text!=='重新核查审核单'?ticket?.nonce:undefined});
         if(!retry)discussionInputs.delete(t.id);
         if(selected!==t.id)return;
         current=updated;dirty=false;renderDetail();await refresh();
@@ -331,7 +369,7 @@ function renderAction(t,body) {
   const trial=plan.workflow?.trial;
   if(trial)box.append(el('p','muted','试运行 · 自动只读核查，不生成补丁或发送消息。'));
   if(!trial&&t.status==='action_ready'&&t.snapshot?.rule_decision?.auto_pending)box.append(el('p','notice',(t.snapshot.rule_decision.preparation_only?'条件待确认，已安排自动分析方案':t.snapshot.rule_decision.default_action?'未命中规则，已自动选择处理能力':'已明确命中自动处理规则')+'，等待空闲后执行；开始前仍会核对规则和账号。'));
-  if(plan.workflow?.preparation_only&&!t.action?.selected_operations)box.append(el('p','notice','仅自动分析并准备方案：'+plan.workflow.preparation_reason+'；未执行原业务操作。'));
+  if(!plan.owner_review_stage&&plan.workflow?.preparation_only&&!t.action?.selected_operations&&t.action?.business_operation!=='owner_review')box.append(el('p','notice','仅自动分析并准备方案：'+plan.workflow.preparation_reason+'；未执行原业务操作。'));
   if(plan.workflow?.op_approval&&plan.execution_mode==='auto')box.append(el('p','notice','本轮已授权自动审批 OP 上线单，不执行发布。'+(plan.workflow.op_reply?'回读确认通过后回复 done，受阻时反馈原因。':'仅保留回复草稿。')));
   else if(!trial&&plan.execution_mode==='auto')box.append(el('p','muted',(plan.workflow?.preparation_only?'本次自动分析并准备方案 · ':plan.workflow?.default_action?'本次未命中规则，自动选择能力并启动 · ':'本次由规则自动启动 · ')+(plan.allow_patch?'可生成修复补丁':'仅检查，不生成补丁')));
   box.append(el('h3','','待办 · '+(plan.title||'处理任务')));
@@ -343,8 +381,9 @@ function renderAction(t,body) {
   if(['action_ready','action_failed','action_blocked','action_replied','action_done'].includes(t.status))details.append(chromeReview(plan.goal||''));
   box.append(details);
   if(t.status==='action_running') {
-    box.append(el('p','notice','正在按处理步骤核对资料，可离开页面等待结果。'));
-    const cancel=el('button','secondary','取消处理');cancel.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/cancel-action',{version:t.version});renderDetail();await refresh();});box.append(cancel);
+    const confirming=plan.owner_review_stage==='confirm'||plan.owner_review_stage==='intent';
+    box.append(el('p','notice',plan.owner_review_stage==='intent'?'正在识别本轮指令，确认同意后复核并提交。':confirming?'已收到确认，正在复核并提交审核。请勿重复操作。':plan.owner_review_stage?'正在核查审核单，尚未提交。':'正在按处理步骤核对资料，可离开页面等待结果。'));
+    const cancel=el('button','secondary','取消处理');cancel.disabled=confirming;cancel.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/cancel-action',{version:t.version});renderDetail();await refresh();});box.append(cancel);
   }
   const context=t.snapshot?.conversation_context;
   if(context) {

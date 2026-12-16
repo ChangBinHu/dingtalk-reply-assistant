@@ -4,6 +4,7 @@ from .knowledge_retrieval import budget as knowledge_budget
 from .runtime import codex_command, codex_environment
 from .message_images import message_images, MAX_TOTAL
 from .reply_context import related_sources, load_context, select_context, retrieval_query
+from contextvars import ContextVar
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -292,9 +293,10 @@ class InferenceGate:
             while self.active >= self.limit:
                 if cancelled.is_set():
                     return False
-                self.condition.wait(.2)
+                self.condition.wait(remaining(.2))
             if cancelled.is_set():
                 return False
+            remaining(1)
             self.active += 1
             return True
 
@@ -336,6 +338,31 @@ _fallback_until = {}
 _fallback_lock = threading.Lock()
 
 
+_budget = ContextVar('model_budget', default=None)
+
+
+@contextmanager
+def model_budget(seconds, label):
+    """Bound cumulative queue, inference and retry time, including nested calls."""
+    parent = _budget.get()
+    deadline = time.monotonic() + seconds
+    token = _budget.set(parent if parent and parent[0] <= deadline else (deadline,label))
+    try:
+        yield
+    finally:
+        _budget.reset(token)
+
+
+def remaining(seconds):
+    budget = _budget.get()
+    if not budget:
+        return seconds
+    left = budget[0] - time.monotonic()
+    if left <= 0:
+        raise RuntimeError(budget[1]+'超时，请稍后重试')
+    return min(seconds,left)
+
+
 class Codex:
     def __init__(self, model='', images=(), local_capabilities=False):
         self.model = model
@@ -346,6 +373,7 @@ class Codex:
         self.cancelled = threading.Event()
         self.tool_started = threading.Event()
         self.on_progress = None
+        self.routing = False
 
     def cancel(self):
         self.cancelled.set()
@@ -358,7 +386,9 @@ class Codex:
 
     def complete(self, prompt, schema):
         from .local_codex import inference_defaults
-        inherited, tier = inference_defaults()
+        # Rule classification runs in an isolated CLI. Avoid a rejected
+        # desktop-only model/tier wasting the entire short routing budget.
+        inherited, tier = ('', '') if self.routing or _budget.get() else inference_defaults()
         self._model_override = self.model or inherited
         self._tier = tier
         preference = (self.local_capabilities, self.model, self._model_override, tier)
@@ -366,14 +396,18 @@ class Codex:
             if time.monotonic() < _fallback_until.get(preference, 0):
                 self._model_override, self._tier = self.model, ''
         fallback = False
-        delays = (8, 20)
+        delays = (3,) if self.routing or _budget.get() else (8, 20)
         retries = 0
         while not self.cancelled.is_set():
+            if self.routing and self.on_progress:
+                self.on_progress('等待模型名额')
             if not _CODEX_SLOTS.acquire(self.cancelled):
                 break
             outcome = 'error'
             try:
                 try:
+                    if self.routing and self.on_progress:
+                        self.on_progress('模型判断规则')
                     result = self._complete(prompt, schema)
                     outcome = 'ok'
                 except RateLimited:
@@ -397,13 +431,15 @@ class Codex:
             except RateLimited as exc:
                 if self.tool_started.is_set() or self.tool_calls:
                     raise
+                if self.routing and self.deadline-time.monotonic()<15:
+                    raise RuntimeError('Codex 请求限流（HTTP 429）') from None
                 if retries == len(delays):
                     raise RuntimeError(f'{exc}，已自动重试 {retries} 次') from None
                 delay = delays[retries] + random.randint(0, 5)
                 retries += 1
                 if self.on_progress:
                     self.on_progress(f'{exc}，等待 {delay} 秒后自动重试（{retries}/{len(delays)}）')
-                if _CODEX_SLOTS.backoff(self.cancelled, delay):
+                if _CODEX_SLOTS.backoff(self.cancelled, remaining(delay)):
                     break
         raise RuntimeError('分析已取消')
 
@@ -436,6 +472,8 @@ class Codex:
                 if self.local_capabilities and feature in ('skill_search','view_image','code_mode_host'):continue
                 args.extend(['--disable', feature])
             args.extend(['--disable' if self.local_capabilities else '--enable', 'skip_host_skill_discovery'])
+            if self.routing:
+                args.extend(['-c','model_reasoning_effort="low"'])
             if self._model_override:
                 args.extend(['--model', self._model_override])
             if self._tier:
@@ -457,7 +495,11 @@ class Codex:
             if self.cancelled.is_set():
                 self.cancel()
             try:
-                _, err = proc.communicate(prompt, timeout=180)
+                timeout = max(.1,self.deadline-time.monotonic()) if self.routing else 180
+                budget = _budget.get()
+                if budget:
+                    timeout = max(.01,min(timeout,budget[0]-time.monotonic()))
+                _, err = proc.communicate(prompt, timeout=timeout)
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, signal.SIGTERM)
                 try:
@@ -465,6 +507,9 @@ class Codex:
                 except subprocess.TimeoutExpired:
                     os.killpg(proc.pid, signal.SIGKILL)
                     proc.communicate()
+                remaining(1)
+                if self.routing:
+                    raise TransientCodexError('规则匹配超时') from None
                 raise TransientCodexError('Codex 分析超时（180 秒）') from None
             finally:
                 if reader:
@@ -556,7 +601,13 @@ class Analyzer:
         if task.get('source') == 'sample':
             schema = object_schema({**ROUTE_SCHEMA['properties'], 'manual_advice':STRING, 'trial_mode': {
                 'type':'string','enum':['tools','local','inspect','joint','manual']}})
-        planning = model.complete(
+        # A standalone business request only needs a read-only preparation
+        # plan. Retain retrieval and verify image/quote context before reuse.
+        reuse = (config.get('_reuse_goal') and task['source']=='live'
+                 and image_state.get('status')=='none' and not images
+                 and not any(x.get('conversation_context',{}).get('quotes') for x in context))
+        planning = dict(needs_action=True,action_title=task['text'][:80],
+                        action_goal=task['text'],action_missing=[]) if reuse else model.complete(
             ('试运行 trial_mode：只读 MCP、Skills 或外部数据查询选 tools，必须 needs_action=true，不需要代码项目。'
              '查本地文档选 local，查代码选 inspect。接口清单、请求方式和路径优先查接口文档工具，环境配置也用 tools。明确要求本地实现与外部数据对比选 joint，必须选择相关代码项目并 needs_action=true。写入、发送、审批、发布、修改代码或意图不确定选 manual。'
              'manual 模式 manual_advice 给出可操作的前置检查、风险、验证与回退方案，注明未执行。索取凭据直接拒绝，不查询或回显。其余模式留空。查询工具时保留用户指定的服务名称，不因未提供查询结果就判断目标缺失。'
@@ -587,6 +638,7 @@ class Analyzer:
         complex_question=planning.get('knowledge_complex') is True
         if config.get('knowledge_share') and callable(lookup):knowledge=lookup(query,complex_question=complex_question)
         audit=dict(conversation_context=conversation,knowledge_query=query,knowledge_budget=knowledge_budget(complex_question))
+        if reuse:audit['reused_rule_goal']=True
         if project is None:
             confidence = planning.get('confidence')
             if isinstance(confidence, (float, int)) and .7 <= confidence <= 1:

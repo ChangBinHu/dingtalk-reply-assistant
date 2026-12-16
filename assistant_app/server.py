@@ -211,7 +211,9 @@ def make_server(service, port=8765):
                     if type(version) is not int:
                         raise ValueError('缺少审核版本，请刷新页面')
                     if action == 'discuss':
-                        result = service.start_action(task_id, version, data.get('project_id',''), followup=data.get('text') or '')
+                        result = service.start_action(task_id, version, data.get('project_id',''), followup=data.get('text') or '', discussion_nonce=data.get('discussion_nonce'))
+                    elif action == 'confirm-review':
+                        result = service.start_action(task_id,version,'',review_nonce=data.get('nonce') or '')
                     elif action == 'start-action':
                         result = service.start_action(task_id, version, data.get('project_id',''), data.get('goal'))
                     elif action == 'cancel-action':
