@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 from .store import Conflict
+from . import rule_permissions
 from .directories import choose_directory
 from .setup import setup_status
 
@@ -54,7 +55,9 @@ def make_server(service, port=8765):
                 elif path == '/api/capabilities':
                     from .local_codex import overview
                     from .browser_review import status
-                    self.respond(200, dict(overview(), playwright=status()))
+                    from .analysis import inference_status
+                    runtime=inference_status(service.config.get().get('model',''))
+                    self.respond(200, dict(overview(), playwright=status(),inference=runtime))
                 elif path == '/api/setup':
                     self.respond(200, dict(setup_status(), auth=service.auth.status(), codex_auth=service.codex_auth.status()))
                 elif path == '/api/state':
@@ -135,13 +138,24 @@ def make_server(service, port=8765):
                     elif operation=='forget':result=disconnect()
                     elif operation=='test':result={'message':review()}
                     else:raise ValueError('未知的浏览器操作')
+                elif path == '/api/capabilities/native':
+                    from .local_codex import native_handoff
+                    result = {'url': native_handoff(data.get('goal'))}
                 elif path == '/api/capabilities/chrome':
                     from .local_codex import chrome_handoff
                     result = {'url': chrome_handoff(data.get('goal'))}
+                elif path == '/api/rules/preview':
+                    result=rule_permissions.preview(data.get('action_rules'),data.get('projects',[]),
+                                                    service.config.get()['action_rules'])
                 elif path == '/api/config':
-                    previous = service.config.get()
-                    data['browser_pages'] = previous['browser_pages']
-                    result = service.config.save(service.bind_action_rules(data))
+                    with service.config.lock:
+                        previous = service.config.get()
+                        data['browser_pages'] = previous['browser_pages']
+                        confirmation=data.pop('rule_confirmation',None)
+                        if confirmation is not None or data.get('action_rules')!=previous['action_rules']:
+                            data['action_rules']=rule_permissions.confirm(data.get('action_rules'),
+                                data.get('projects',[]),previous['action_rules'],confirmation)
+                        result = service.config.save(service.bind_action_rules(data))
                     if previous['profile'] != result['profile']:
                         service.knowledge_import.pause()
                     if result['memory_enabled'] and not previous.get('memory_enabled'):

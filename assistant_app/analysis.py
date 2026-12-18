@@ -1,7 +1,7 @@
 """Bounded local retrieval. The model sees excerpts, never a messaging tool."""
 from .knowledge_quality import REPLY_GUIDANCE
 from .knowledge_retrieval import budget as knowledge_budget
-from .runtime import codex_command, codex_environment
+from .runtime import codex_environment
 from .message_images import message_images, MAX_TOTAL
 from .reply_context import related_sources, load_context, select_context, retrieval_query
 from contextvars import ContextVar
@@ -200,14 +200,24 @@ class TransientCodexError(RuntimeError):
 class RateLimited(TransientCodexError):
     """Explicit upstream throttling, not an exhausted account quota."""
 
+    def __init__(self, message, retry_after=0):
+        super().__init__(message)
+        self.retry_after=retry_after
+
 
 class IncompatiblePreference(RuntimeError):
     """CLI or account rejected a model or service tier."""
 
 
+class IncompatibleTier(IncompatiblePreference):
+    pass
+
+
 def codex_failure(message, code=None):
     # Never persist CLI output, which can contain prompts, URLs or credentials.
     msg = str(message).lower()
+    retry=re.search(r"\bretry[-_]after[\"']?\s*[:=]\s*[\"']?(\d{1,9})\b",msg)
+    retry_after=min(120,int(retry[1])) if retry else 0
     for pattern, hint in (
         (r'insufficient_quota|usage limit|quota exceeded|exceeded your current quota|billing|credits exhausted', 'Codex 可用额度不足，请检查额度后重试'),
         (r'\b401\b|not logged|unauthorized|token expired|invalid_api_key', 'Codex 登录失效，请重新登录'),
@@ -219,13 +229,13 @@ def codex_failure(message, code=None):
         if re.search(pattern,msg):return RuntimeError(hint)
     if re.search(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|response code)\s*[:=]?\s*429\b|\b429\s+too many requests\b', msg) or (
             isinstance(message, dict) and any(str(message.get(k)) == '429' for k in ('status','status_code','code'))):
-        return RateLimited('Codex 请求限流（HTTP 429）')
+        return RateLimited('Codex 请求限流（HTTP 429）',retry_after)
     if re.search(r'\brate[ _-]limit(?:[ _-](?:exceeded|reached)|ed)\b|\btoo many requests\b', msg):
-        return RateLimited('Codex 请求限流（服务端频率限制）')
+        return RateLimited('Codex 请求限流（服务端频率限制）',retry_after)
     if re.search(r'model_not_found|model [^\n]*not supported|unsupported model',msg):
         return IncompatiblePreference('当前模型不可用，请检查模型设置')
     if re.search(r'(?:unsupported|invalid|unknown) service[ _-]tier|service[ _-]tier[^\n]*(?:not supported|unavailable|not available|invalid)',msg):
-        return IncompatiblePreference('当前服务等级不可用')
+        return IncompatibleTier('当前服务等级不可用')
     for pattern, hint in (
         (r'\b(500|502|503|504)\b|service unavailable|overloaded', 'Codex 服务暂时不可用'),
         (r'timeout|timed out|\b408\b', 'Codex 请求超时'),
@@ -235,7 +245,7 @@ def codex_failure(message, code=None):
     return RuntimeError('Codex 未返回分析结果'+(f'（退出码 {code}）' if code else '')+'，未识别到具体原因')
 
 
-def collect_tool_events(stream, calls, failures=None, tool_started=None, on_progress=None, observations=None):
+def collect_tool_events(stream, calls, failures=None, tool_started=None, on_progress=None, observations=None, threads=None):
     starts = {}
     for line in stream:
         try:
@@ -243,10 +253,23 @@ def collect_tool_events(stream, calls, failures=None, tool_started=None, on_prog
         except ValueError:
             continue
         if not isinstance(event,dict):continue
+        if threads is not None and event.get('type')=='thread.started' and isinstance(event.get('thread_id'),str):
+            threads.append(event['thread_id'])
         if failures is not None and event.get('type') in ('error','turn.failed'):
             failures[:] = [codex_failure(event.get('error') or event.get('message',''))]
         if not isinstance(event.get('item'),dict):continue
         item = event['item']
+        if item.get('type') in ('command_execution','file_change','web_search'):
+            if tool_started is not None:tool_started.set()
+            if event.get('type')=='item.started':
+                starts[item.get('id')]=time.monotonic()
+                if on_progress:on_progress('本机 Codex 正在执行 '+item['type'])
+            elif event.get('type')=='item.completed' and len(calls)<100:
+                start=starts.pop(item.get('id'),None)
+                calls.append(dict(server='codex',tool=item['type'],
+                                  success=item.get('status')=='completed' and item.get('exit_code') in (None,0),
+                                  elapsed_ms=round((time.monotonic()-start)*1000) if start is not None else None))
+            continue
         if item.get('type') != 'mcp_tool_call':
             continue
         if tool_started is not None:tool_started.set()
@@ -287,24 +310,40 @@ class InferenceGate:
         self.last_cut = -math.inf
         self.successes = 0
         self.waiting = {}
+        self.next_start = 0
+        self.cooldown = 0
 
-    def acquire(self, cancelled):
+    def acquire(self, cancelled, *, pace=False, until=None):
         with self.condition:
-            while self.active >= self.limit:
-                if cancelled.is_set():
-                    return False
-                self.condition.wait(remaining(.2))
-            if cancelled.is_set():
-                return False
-            remaining(1)
+            thread=threading.current_thread()
+            try:
+                while True:
+                    if cancelled.is_set():
+                        return False
+                    now=time.monotonic()
+                    if until is not None and now>=until:raise RuntimeError("等待模型名额超时")
+                    wait=max(self.cooldown-now,self.next_start-time.perf_counter()) if pace else 0
+                    if self.active < self.limit and wait<=0:
+                        remaining(1)
+                        break
+                    if pace and self.cooldown>now:
+                        self.waiting[thread]=self.cooldown
+                    delay=min(.2,wait) if wait>0 else .2
+                    if until is not None:delay=min(delay,until-now)
+                    self.condition.wait(remaining(delay))
+            finally:
+                self.waiting.pop(thread,None)
+            if pace:
+                self.next_start=time.perf_counter()+(.25 if self.limit==MAX_CODEX_CALLS else 1.0)
             self.active += 1
             return True
 
-    def release(self, outcome):
+    def release(self, outcome, retry_after=0):
         with self.condition:
             self.active -= 1
             now = time.monotonic()
             if outcome == 'limited':
+                self.cooldown=max(self.cooldown,now+max(retry_after,min(12,3*MAX_CODEX_CALLS/self.limit)))
                 self.successes = 0
                 if now - self.last_cut >= 10:
                     self.limit = max(1, self.limit // 2)
@@ -342,11 +381,11 @@ _budget = ContextVar('model_budget', default=None)
 
 
 @contextmanager
-def model_budget(seconds, label):
+def model_budget(seconds, label, *, queue_seconds=0):
     """Bound cumulative queue, inference and retry time, including nested calls."""
     parent = _budget.get()
     deadline = time.monotonic() + seconds
-    token = _budget.set(parent if parent and parent[0] <= deadline else (deadline,label))
+    token = _budget.set(parent if parent and parent[0] <= deadline else (deadline,label,queue_seconds if not parent else 0))
     try:
         yield
     finally:
@@ -363,8 +402,30 @@ def remaining(seconds):
     return min(seconds,left)
 
 
+def signal_process(proc,sig):
+    try:
+        os.killpg(proc.pid,sig)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        try:proc.send_signal(sig)
+        except (ProcessLookupError,PermissionError):pass
+
+
+_last_inference={}
+
+
+def inference_status(model):
+    from .local_codex import inference_command, inference_defaults, version, reasoning_effort
+    path=inference_command()
+    default,tier=inference_defaults()
+    return dict(path=path,version=version(path),model=model or default,tier=tier,
+                effort=reasoning_effort(),last=dict(_last_inference))
+
+
 class Codex:
-    def __init__(self, model='', images=(), local_capabilities=False):
+    def __init__(self, model='', images=(), local_capabilities=False, *, native=False):
+        self.native = native
         self.model = model
         self.local_capabilities = local_capabilities
         self.tool_calls = []
@@ -374,73 +435,112 @@ class Codex:
         self.tool_started = threading.Event()
         self.on_progress = None
         self.routing = False
+        self.session = None
 
     def cancel(self):
         self.cancelled.set()
         proc = self.process
         if proc and proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+            signal_process(proc,signal.SIGTERM)
 
     def complete(self, prompt, schema):
-        from .local_codex import inference_defaults
-        # Rule classification runs in an isolated CLI. Avoid a rejected
-        # desktop-only model/tier wasting the entire short routing budget.
-        inherited, tier = ('', '') if self.routing or _budget.get() else inference_defaults()
-        self._model_override = self.model or inherited
-        self._tier = tier
-        preference = (self.local_capabilities, self.model, self._model_override, tier)
+        from .local_codex import inference_defaults, inference_command, command, reasoning_effort
+        self.binary=command() if self.native or self.local_capabilities else inference_command()
+        inherited,tier=inference_defaults()
+        self._model_override=self.model or inherited
+        self._tier=tier
+        self._effort='low' if self.routing else reasoning_effort()
+        preference=(self.binary,self.native,self.local_capabilities,self.model,self._model_override,tier,self._effort)
         with _fallback_lock:
-            if time.monotonic() < _fallback_until.get(preference, 0):
-                self._model_override, self._tier = self.model, ''
-        fallback = False
+            expiry,model=_fallback_until.get(preference,(0,''))
+            cached=time.monotonic()<expiry
+            if cached:
+                self._model_override,self._tier=model,''
+        fallback=False
         delays = (3,) if self.routing or _budget.get() else (8, 20)
         retries = 0
+        recovered=False
+        route_window=getattr(self,'routing_seconds',0)
         while not self.cancelled.is_set():
             if self.routing and self.on_progress:
                 self.on_progress('等待模型名额')
-            if not _CODEX_SLOTS.acquire(self.cancelled):
-                break
+            started=time.monotonic()
+            budget=_budget.get()
+            allowance=budget[2] if budget else 0
+            until=started+min(route_window,45) if route_window else getattr(self,'deadline',None)
+            if allowance:
+                _budget.set((budget[0]+allowance,budget[1],0))
+                until=min(until or math.inf,started+allowance)
+            try:
+                acquired=_CODEX_SLOTS.acquire(self.cancelled,pace=True,until=until)
+            finally:
+                waited=time.monotonic()-started
+                if allowance:
+                    credit=min(waited,allowance)
+                    _budget.set((budget[0]+credit,budget[1],allowance-credit))
+            if not acquired:break
             outcome = 'error'
+            retry_after=0
             try:
                 try:
+                    if route_window:
+                        self.deadline=time.monotonic()+route_window
+                        route_window=0
                     if self.routing and self.on_progress:
                         self.on_progress('模型判断规则')
                     result = self._complete(prompt, schema)
                     outcome = 'ok'
-                except RateLimited:
+                except RateLimited as limited:
+                    retry_after=limited.retry_after
                     outcome = 'limited'
                     raise
                 finally:
-                    _CODEX_SLOTS.release(outcome)
+                    _CODEX_SLOTS.release(outcome,retry_after)
                 if fallback:
                     with _fallback_lock:
                         if len(_fallback_until) >= 64:
                             _fallback_until.clear()
-                        _fallback_until[preference] = time.monotonic() + 900
+                        _fallback_until[preference]=(time.monotonic()+900,self._model_override)
+                global _last_inference
+                _last_inference=dict(path=self.binary,model=self._model_override,tier=self._tier,
+                    effort=self._effort,fallback=cached or fallback,queued=round(waited,2),elapsed=round(time.monotonic()-started-waited,2))
                 return result
-            except IncompatiblePreference:
-                if self.tool_started.is_set() or self.tool_calls or not (self._tier or self._model_override != self.model):
+            except IncompatiblePreference as exc:
+                if self.native or self.tool_started.is_set() or self.tool_calls:
                     raise
-                self._model_override, self._tier = self.model, ''
+                if isinstance(exc,IncompatibleTier):
+                    if not self._tier:raise
+                    self._tier=''
+                else:
+                    if self._model_override==self.model:raise
+                    self._model_override,self._tier=self.model,''
                 fallback = True
                 if self.on_progress:
                     self.on_progress('本机模型或服务等级不兼容，改用默认设置')
             except RateLimited as exc:
-                if self.tool_started.is_set() or self.tool_calls:
+                if self.native or self.tool_started.is_set() or self.tool_calls:
                     raise
                 if self.routing and self.deadline-time.monotonic()<15:
-                    raise RuntimeError('Codex 请求限流（HTTP 429）') from None
+                    raise RuntimeError(str(exc)) from None
                 if retries == len(delays):
                     raise RuntimeError(f'{exc}，已自动重试 {retries} 次') from None
-                delay = delays[retries] + random.randint(0, 5)
+                delay = max(exc.retry_after,delays[retries] + random.randint(0, 5))
+                if remaining(delay+1)<delay+1 or (self.routing and self.deadline-time.monotonic()<=delay+1):
+                    raise RuntimeError(f'{exc}，本轮剩余时间不足，不再重试') from None
                 retries += 1
                 if self.on_progress:
                     self.on_progress(f'{exc}，等待 {delay} 秒后自动重试（{retries}/{len(delays)}）')
                 if _CODEX_SLOTS.backoff(self.cancelled, remaining(delay)):
                     break
+            except TransientCodexError:
+                if (self.native or recovered or retries or self.cancelled.is_set() or self.tool_started.is_set()
+                        or self.tool_calls or self.local_capabilities or self.session
+                        or not _budget.get() or remaining(45)<45
+                        or self.routing and self.deadline-time.monotonic()<45):
+                    raise
+                recovered=True
+                if self.on_progress:self.on_progress('连接中断，正在重新连接模型')
+                if self.cancelled.wait(1):break
         raise RuntimeError('分析已取消')
 
     def _complete(self, prompt, schema):
@@ -452,34 +552,55 @@ class Codex:
             root = Path(temp)
             schema_path, output = root/'schema.json', root/'answer.json'
             schema_path.write_text(json.dumps(schema))
-            environment=codex_environment();binary=codex_command()
-            if self.local_capabilities:
-                from .local_codex import prepare,command
-                environment=prepare(root);binary=command()
-            args = [binary, 'exec', '--ignore-rules', '--ephemeral',
-                    '--skip-git-repo-check', '--sandbox', 'read-only', '-C', temp,
-                    '--output-schema', str(schema_path), '--output-last-message', str(output),
-                    '--color', 'never', '-c', 'approval_policy="never"', '-c', 'web_search="disabled"']
-            args.append('--json')
-            if not self.local_capabilities:args.append('--ignore-user-config')
-            else:args.extend(['--strict-config','--disable','skill_mcp_dependency_install','--disable','tool_call_mcp_elicitation'])
-            # External tools are restricted through a per-run local Codex snapshot.
-            # No shell, browser, connector, plugin, or delegated agent tools are made available.
-            for feature in ('shell_tool', 'unified_exec', 'apps', 'plugins', 'remote_plugin', 'hooks',
-                            'multi_agent', 'multi_agent_v2', 'browser_use', 'browser_use_external',
-                            'computer_use', 'in_app_browser', 'image_generation', 'memories',
-                            'code_mode', 'code_mode_host', 'skill_search', 'view_image'):
-                if self.local_capabilities and feature in ('skill_search','view_image','code_mode_host'):continue
-                args.extend(['--disable', feature])
-            args.extend(['--disable' if self.local_capabilities else '--enable', 'skip_host_skill_discovery'])
-            if self.routing:
-                args.extend(['-c','model_reasoning_effort="low"'])
-            if self._model_override:
-                args.extend(['--model', self._model_override])
-            if self._tier:
-                args.extend(['-c', 'service_tier='+json.dumps(self._tier)])
+            if self.native:
+                from .local_codex import home
+                environment=dict(os.environ,CODEX_HOME=str(home()))
+                args=[self.binary,'exec','--skip-git-repo-check','-C',temp,'--json',
+                      '--output-schema',str(schema_path),'--output-last-message',str(output)]
+                if self.model:args.extend(['--model',self.model])
+            else:
+                environment=codex_environment();binary=self.binary
+                if self.local_capabilities:
+                    from .local_codex import prepare
+                    environment=prepare(root)
+                args = [binary, 'exec', '--ignore-rules', '--ephemeral',
+                        '--skip-git-repo-check', '--sandbox', 'read-only', '-C', temp,
+                        '--output-schema', str(schema_path), '--output-last-message', str(output),
+                        '--color', 'never', '-c', 'approval_policy="never"', '-c', 'web_search="disabled"']
+                args.append('--json')
+                if not self.local_capabilities:args.append('--ignore-user-config')
+                else:args.extend(['--strict-config','--disable','skill_mcp_dependency_install','--disable','tool_call_mcp_elicitation'])
+                # External tools are restricted through a per-run local Codex snapshot.
+                # No shell, browser, connector, plugin, or delegated agent tools are made available.
+                for feature in ('shell_tool', 'unified_exec', 'apps', 'plugins', 'remote_plugin', 'hooks',
+                                'multi_agent', 'multi_agent_v2', 'browser_use', 'browser_use_external',
+                                'computer_use', 'in_app_browser', 'image_generation', 'memories',
+                                'code_mode', 'code_mode_host', 'skill_search', 'view_image'):
+                    if self.local_capabilities and feature in ('skill_search','view_image','code_mode_host'):continue
+                    args.extend(['--disable', feature])
+                args.extend(['--disable' if self.local_capabilities else '--enable', 'skip_host_skill_discovery'])
+                if self._effort:
+                    args.extend(['-c','model_reasoning_effort='+json.dumps(self._effort)])
+                if self._model_override:
+                    args.extend(['--model', self._model_override])
+                if self._tier:
+                    args.extend(['-c', 'service_tier='+json.dumps(self._tier)])
             for image in self.images:
                 args.extend(['--image',str(image)])
+            resumed=None
+            threads=[]
+            if self.session:
+                from .codex_sessions import isolated_home
+                cache,scope,continue_turn=self.session
+                home,identity=isolated_home(environment,root)
+                key=(scope,identity,binary,self._model_override,self._tier,self.local_capabilities)
+                args.remove('--ephemeral')
+                if continue_turn:
+                    resumed=cache.restore(key,home)
+                if resumed:
+                    args.extend(['resume',resumed])
+                    prompt=getattr(self,'resume_prompt',prompt)
+                    if self.on_progress:self.on_progress('正在续接当前待办的 Codex 会话')
             args.append('-')
             self.tool_calls = []
             self.observations = []
@@ -490,7 +611,7 @@ class Codex:
             reader = None
             if getattr(proc, 'stdout', None):
                 stream, proc.stdout = proc.stdout, None
-                reader = threading.Thread(target=collect_tool_events, args=(stream,self.tool_calls,failures,self.tool_started,self.on_progress,self.observations), daemon=True)
+                reader = threading.Thread(target=collect_tool_events, args=(stream,self.tool_calls,failures,self.tool_started,self.on_progress,self.observations,threads), daemon=True)
                 reader.start()
             if self.cancelled.is_set():
                 self.cancel()
@@ -498,32 +619,44 @@ class Codex:
                 timeout = max(.1,self.deadline-time.monotonic()) if self.routing else 180
                 budget = _budget.get()
                 if budget:
+                    if not self.native and not self.routing and not self.local_capabilities and not self.session:
+                        timeout=90  # Leave room for one transient recovery on text-only analysis.
                     timeout = max(.01,min(timeout,budget[0]-time.monotonic()))
                 _, err = proc.communicate(prompt, timeout=timeout)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGTERM)
+                signal_process(proc,signal.SIGTERM)
                 try:
                     proc.communicate(timeout=5)
                 except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.communicate()
+                    signal_process(proc,signal.SIGKILL)
+                    try:proc.communicate(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        raise RuntimeError('模型进程未退出，已停止重试') from None
                 remaining(1)
                 if self.routing:
                     raise TransientCodexError('规则匹配超时') from None
-                raise TransientCodexError('Codex 分析超时（180 秒）') from None
+                raise TransientCodexError(f'Codex 分析超时（{timeout:.0f} 秒）') from None
             finally:
                 if reader:
                     reader.join(timeout=2)
                     if not reader.is_alive():stream.close()
             if proc.returncode or not output.exists() or not output.stat().st_size:
                 failure = codex_failure(err,proc.returncode)
+                if failures and isinstance(failure,RateLimited) and isinstance(failures[-1],RateLimited):
+                    failures[-1].retry_after=max(failure.retry_after,failures[-1].retry_after)
                 if failures and ('未识别' in str(failure) or '未识别' not in str(failures[-1])):
                     failure = failures[-1]
                 raise failure
             if output.stat().st_size > 100000:
                 raise ValueError('模型输出超过大小限制')
             try:
-                return json.loads(output.read_text())
+                parsed=json.loads(output.read_text())
+                if self.session and len(threads)==1 and (not resumed or resumed==threads[0]):
+                    try:
+                        cache.save(key,home,threads[0])
+                    except (ValueError,OSError):
+                        pass
+                return parsed
             except json.JSONDecodeError:
                 raise RuntimeError('Codex 返回的分析结果格式不完整，请重试') from None
 

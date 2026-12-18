@@ -6,6 +6,7 @@ const render = require('node:vm').runInNewContext(
   {el:(_,cls,text)=>({children:[text],append(...nodes){this.children.push(...nodes)}}),chromeReview:()=>null}
 );
 for(const [workflow,label] of [
+  [{review_lookup:true,review_write:true},'自动通过服务配置'],
   [{trial:true},'自动只读核查'],
   [{},'本次由规则自动启动'],
   [{op_approval:true},'本轮已授权自动审批'],
@@ -71,4 +72,30 @@ test('讨论确认绑定当前预览，重新核查不携带授权',async()=>{
   assert.equal(calls[1][0],'/api/tasks/case/discuss');
   assert.equal(calls[1][1].discussion_nonce,'one');
   assert.equal(calls[1][1].text,'确认没问题');
+});
+
+test('一次确认所有规则，权限由处理方式决定，无业务选择器',async()=>{
+  const nodes=[];
+  function el(tag,cls,text){
+    const node={tag,text,children:[],append(...args){this.children.push(...args)},
+      setAttribute(){},focus(){},showModal(){},remove(){},close(value){this.returnValue=value;this.onclose()}};
+    nodes.push(node);
+    return node;
+  }
+  const dialog=require('node:vm').runInNewContext(
+    source.slice(source.indexOf('function field('),source.indexOf('\n',source.indexOf('function field(')))+'\n'+
+    source.slice(source.indexOf('function reviewRulePermissions('),source.indexOf("$('save-settings').onclick="))+'\nreviewRulePermissions',
+    {el,state:{config:{}},document:{body:el('body')}});
+  const base={id:'r',name:'审核',mode:'auto',enabled:true,kind:'private',capability:'context',keywords:[],exclude:[]};
+  const plan={revision:'abc',rows:[{reply:true,write:'config',lookup:'config',label:'服务配置审核单',keys:['*'],login:'owner'},{reply:true}]};
+  const pending=dialog([base,{...base,id:'b',mode:'answer'}],[],[],plan);
+  assert.equal(nodes.filter(n=>n.tag==='select').length,0);
+  assert.equal(nodes.filter(n=>n.tag==='dialog').length,1);
+  assert.ok(nodes.some(n=>n.text?.includes('服务配置审核单')));
+  nodes.find(n=>n.text==='确认并保存').onclick();
+  const saved=await pending;
+  assert.equal(saved.revision,'abc');
+  assert.equal(saved.logins.r,'owner');
+  assert.equal(saved.logins.b,undefined);
+  assert.ok(!source.includes("option('auto_reply'"));
 });

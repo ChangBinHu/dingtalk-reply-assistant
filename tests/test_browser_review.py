@@ -53,6 +53,16 @@ class BrowserTests(unittest.TestCase):
             task['analysis']['action_plan']['goal']=URL
             runner.run(task,None)
             self.assertEqual(read.call_count,1)
+            task['text']=URL
+            task['analysis']['action_plan'].update(execution_mode='manual',goal='再检查一次')
+            task['discussion']=[dict(role='user',text='为什么不能截图')]
+            runner.run(task,None)
+            self.assertEqual(read.call_count,2)
+            task['analysis']['action_plan']['goal']='检查 https://other.example.com/'
+            runner.run(task,None)
+            self.assertEqual(read.call_count,2)
+        task['analysis']['action_plan'].update(execution_mode='auto',goal='查看')
+        task.pop('discussion')
         task['text']=URL
         with patch('assistant_app.browser_review.review',side_effect=BrowserError('请重新登录')):
             result=runner.run(task,None)

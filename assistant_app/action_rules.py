@@ -2,12 +2,11 @@
 import hashlib
 import json
 import re
-import threading
 import time
 
 from .local_codex import routing_catalog
 
-RULE_SECONDS = 30
+RULE_SECONDS = 75
 
 AUTO_MODES={'auto','answer'}
 MODES={'manual','ignore'} | AUTO_MODES
@@ -44,7 +43,17 @@ def validate_rules(rules,projects):
                     or not isinstance(rule.get('target'),str) or '*' in rule['target']
                     or (not rule.get('op_group_mentions') and (rule['target']!='' if rule.get('op_all_private') else not rule['target'].strip()))):
                 raise ValueError('请核对 OP 登录名、自动处理能力和当前会话范围的审批授权')
-        if not isinstance(rule,dict) or set(rule)-{'progress_recipients','op_account','op_all_private','op_reply','op_group_mentions','op_link_only'}!=fields|options.keys():raise ValueError('处理规则字段不完整')
+        if isinstance(rule,dict) and {'review_keys','review_account','review_reply'} & rule.keys():
+            keys=rule.get('review_keys')
+            login=rule.get('review_account')
+            if (not isinstance(keys,list) or not 1<=len(keys)<=50
+                    or (keys!=['*'] and not all(isinstance(k,str) and re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_.-]{0,127}',k) for k in keys))
+                    or type(rule.get('review_reply')) is not bool
+                    or rule.get('mode') not in AUTO_MODES or rule.get('capability') not in ('auto','context')
+                    or not isinstance(login,str) or not (login or rule['review_reply'])
+                    or (login and (rule.get('mode')!='auto' or not re.fullmatch(r'[a-zA-Z0-9_.-]{2,64}',login)))):
+                raise ValueError('请核对服务配置键、审核登录名和回执授权')
+        if not isinstance(rule,dict) or set(rule)-{'review_keys','review_account','review_reply','progress_recipients','op_account','op_all_private','op_reply','op_group_mentions','op_link_only'}!=fields|options.keys():raise ValueError('处理规则字段不完整')
         if not isinstance(rule['id'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',rule['id']) or rule['id'] in ids:raise ValueError('规则ID无效或重复')
         ids.add(rule['id'])
         if type(rule['enabled']) is not bool or rule['mode'] not in MODES or rule['kind'] not in {'all','private','group'} or rule['capability'] not in CAPABILITIES:raise ValueError('规则类型或开关无效')
@@ -163,7 +172,7 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name='',prog
     if any(not r['description'].strip() for r in eligible):return dict(base,prepare_required=True,reason='规则缺少适用场景，请补充后确认')
     schema=object_schema({'rules':{'type':'array','items':object_schema({
         'id':STRING,'match':{'type':'string','enum':['yes','no','uncertain']},
-        'evidence':STRING,'reason':STRING,'self_contained':{'type':'boolean'},'business_write':{'type':'boolean'},'question_match':{'type':'boolean'},'live_query':{'type':'boolean'},
+        'evidence':STRING,'reason':STRING,'self_contained':{'type':'boolean'},'business_write':{'type':'boolean'},'authorized_operation':{'type':'boolean'},'question_match':{'type':'boolean'},'live_query':{'type':'boolean'},
         'operations':{'type':'array','items':object_schema({'capability':STRING,'project_id':STRING})}})}})
     try:
         prompt=(
@@ -176,6 +185,7 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name='',prog
             '即使match为uncertain，question_match为true时也必须给出逐字原文证据。'
             'self_contained仅当本条原文已给出明确操作和唯一对象，不依赖上文、图片、引用或其他信息即可作为核查目标时为true。reason限20字。'
             'business_write表示原请求是否要求改变外部业务状态（审批、改配置、发布等）。仅询问操作方法、查询状态为false。'
+            'authorized_operation仅当mode为auto且可信规则处理步骤明确允许请求的具体操作时为true。仅允许查询、建议、追问或回复不能授权其他写入。'
             '逐条返回yes/no/uncertain；信息不足必须uncertain。yes的evidence必须逐字摘录当前消息中支持匹配的文字。'
             'mode 为 answer 表示自动应答，只读查询并回复，只能选择 context、local、inspect。写入请求仍标记 business_write，不得声称已完成。'
             '忽略/人工规则也需判断场景。auto能力由你从context聊天上下文与已授权知识、local本地资料、inspect代码检查、patch补丁建议中选择，必要时组合最多3项。'
@@ -191,16 +201,10 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name='',prog
             client=Codex(model_name)
             client.routing=True
             client.on_progress=progress
-            # One wall-clock budget covers gate contention, CLI fallback,
-            # rate-limit backoff and inference. Never retry the whole budget.
-            client.deadline=time.monotonic()+RULE_SECONDS
-            timer=threading.Timer(RULE_SECONDS,client.cancel)
-            timer.daemon=True
-            timer.start()
-            try:
-                result=client.complete(prompt,schema)
-            finally:
-                timer.cancel()
+            # Start the inference clock once the first slot is acquired.
+            client.routing_seconds=RULE_SECONDS
+            client.deadline=time.monotonic()+min(45,RULE_SECONDS)
+            result=client.complete(prompt,schema)
             if client.cancelled.is_set() or time.monotonic()>=client.deadline:
                 return unavailable_decision(base,task,eligible,'规则匹配超时，保留人工确认')
         rows=result['rules']
@@ -227,7 +231,10 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name='',prog
         if (len(grants)==1 and all(r['mode'] in AUTO_MODES for r in applicable)
                 and sum(bool(r.get('auto_reply')) for r in applicable)==1):
             base['question_rule']=grants[0]['id']
-        if any(r['mode'] in AUTO_MODES and x.get('business_write') is True for r,x in matched):
+        authorized=(task.get('source')=='live' and not uncertain and len(matched)==1
+                    and matched[0][0]['mode']=='auto' and matched[0][1].get('authorized_operation') is True
+                    and not any(matched[0][0].get(k) for k in ('op_account','review_account')))
+        if not authorized and any(r['mode'] in AUTO_MODES and x.get('business_write') is True for r,x in matched):
             if len(matched)==1 and not uncertain and matched[0][0]['mode']=='auto' and matched[0][0].get('op_account'):
                 base['approval_rule']=matched[0][0]['id']
             if (len(matched)==1 and not uncertain and not base.get('approval_rule')
@@ -250,6 +257,12 @@ def semantic_decide(task,rules,projects,context=(),model=None,model_name='',prog
             raise ValueError('查询类型无效')
         if any(other['operations']!=row['operations'] for _,other in matched):return dict(base,prepare_required=True,reason='规则能力选择存在冲突，交给人工确认')
         base.pop('question_rule',None)
+        if (len(matched)==1 and rule['mode'] in AUTO_MODES
+                and row.get('self_contained') is True and row.get('business_write') is False
+                and ops==[dict(capability='context',project_id='')]
+                and not task.get('previous_turn') and not task.get('snapshot',{}).get('batch')
+                and not task.get('project_id') and 1<=len(task['text'])<=500):
+            base['reuse_query']=True
         return dict(base,mode=rule['mode'],rule_ids=[r['id'] for r,_ in matched],rule_names=[r['name'] for r,_ in matched],
             capability=ops[0]['capability'] if len(ops)==1 else 'auto',project_id=ops[0]['project_id'] if len(ops)==1 else '',
             instructions=rule['instructions'],completion=rule['completion'],operations=ops,

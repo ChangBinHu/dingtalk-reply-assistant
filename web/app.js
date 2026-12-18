@@ -73,9 +73,11 @@ function renderDetail() {
     for(const part of parts)messages.append(el('div','',time(part.created)+'  '+part.text));
     body.append(section('原始问题 · 已合并 '+parts.length+' 条连续消息',messages));
   } else body.append(section('原始问题',el('div','original',t.text)));
+  if(t.source==='live'&&t.status!=='action_running')body.append(nativeDesktop(t.text));
   const decision=t.snapshot?.rule_decision;
   const preview=t.source==='sample'&&t.snapshot?.rule_preview;
   if(preview)body.append(el('p','notice','私聊模拟 · '+preview.name+' · '+(preview.inquiry?'审批意图不明确，仅核查并生成草稿':preview.reply?'可模拟自动回复，实际发送仍需校验':'无自动回复授权')+'。仅只读核查，不提交审批或发送消息。'));
+  else if(t.analysis?.action_plan?.owner_review_stage==='auto')body.append(el('p','muted','服务配置直查 · 按规则授权处理'))
   else if(t.analysis?.action_plan?.owner_review_stage==='check')body.append(el('p','muted','服务配置直查 · 只读核对审核列表和详情，不提交或发送消息'));
   else if(t.analysis?.action_plan?.owner_review_stage)body.append(el('p','muted','本轮由本人发起服务配置审核 · 仅处理当前申请，不发布或代发回复'));
   else if(decision)body.append(el('p','notice','处理规则：'+({auto:'自动处理',answer:'自动应答',ignore:'直接忽略',manual:'人工确认'}[decision.mode]||'人工确认')+' · '+decision.reason));
@@ -154,6 +156,20 @@ function renderDetail() {
     const actions=el('div','actions'), dismiss=el('button','danger','忽略这条消息'); dismiss.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/dismiss',{version:t.version});dirty=false;renderDetail();await refresh();});actions.append(dismiss);body.append(actions);
   }
   detail.append(head,body);
+}
+function nativeDesktop(initial='') {
+  const details=el('details','capability-card');
+  const [label,input]=field('交给桌面端的任务（请核对内容）',initial,'textarea');
+  input.maxLength=2000;
+  const button=el('button','secondary','在 Codex 中打开');
+  button.type='button';
+  button.onclick=action(async()=>{
+    const {url}=await api('/api/capabilities/native',{goal:input.value});
+    if(!url.startsWith('codex://new?prompt='))throw Error('无法打开 Codex');
+    window.location.assign(url);
+  });
+  details.append(el('summary','','使用 Codex 桌面端'),el('p','muted','需要桌面专属插件或电脑操作时，可将下方内容带到新对话。在 Codex 中检查后启动，结果不会自动回填。'),label,button);
+  return details;
 }
 function chromeReview(initial) {
   const details=el('details','capability-card');
@@ -325,7 +341,9 @@ function renderDiscussion(t,body) {
       row.append(check);
     }
     row.append(el('span','muted push-left',ticket?
-      '表示同意处理将直接提交 ID '+ticket.record.id+' · '+ticket.record.key+'。仅查看状态请点「重新核查审核单」。':t.source==='live'?
+      '表示同意处理将直接提交 ID '+ticket.record.id+' · '+ticket.record.key+'。仅查看状态请点「重新核查审核单」。':
+      t.source==='live'&&['action_blocked','action_replied'].includes(t.status)&&(t.snapshot?.rule_decision?.op_inquiry||t.snapshot?.rule_decision?.op_approval)?
+      '输入「直接审批」或「确认没问题」后将核验并通过当前上线单，不发布、不代发回复。':t.source==='live'?
       '讨论默认只核查。提供 Crushie 内容审核地址并输入「直接审核吧」，核对申请后可确认通过。钉小助不发布、不代发回复。':
       '试运行仅核查，不提交审核或发送消息。'));
     async function run(retry=false){
@@ -370,19 +388,22 @@ function renderAction(t,body) {
   if(trial)box.append(el('p','muted','试运行 · 自动只读核查，不生成补丁或发送消息。'));
   if(!trial&&t.status==='action_ready'&&t.snapshot?.rule_decision?.auto_pending)box.append(el('p','notice',(t.snapshot.rule_decision.preparation_only?'条件待确认，已安排自动分析方案':t.snapshot.rule_decision.default_action?'未命中规则，已自动选择处理能力':'已明确命中自动处理规则')+'，等待空闲后执行；开始前仍会核对规则和账号。'));
   if(!plan.owner_review_stage&&plan.workflow?.preparation_only&&!t.action?.selected_operations&&t.action?.business_operation!=='owner_review')box.append(el('p','notice','仅自动分析并准备方案：'+plan.workflow.preparation_reason+'；未执行原业务操作。'));
-  if(plan.workflow?.op_approval&&plan.execution_mode==='auto')box.append(el('p','notice','本轮已授权自动审批 OP 上线单，不执行发布。'+(plan.workflow.op_reply?'回读确认通过后回复 done，受阻时反馈原因。':'仅保留回复草稿。')));
+  if(plan.workflow?.review_lookup&&plan.execution_mode==='auto')box.append(el('p','notice',(plan.workflow.review_write?'已授权自动通过服务配置，提交前复核唯一申请和账号，不发布。':'仅核查服务配置。')+(plan.workflow.review_reply?'核验会话后反馈结果。':'仅保留草稿。')));
+  else if(plan.workflow?.op_approval&&plan.execution_mode==='auto')box.append(el('p','notice','本轮已授权自动审批 OP 上线单，不执行发布。'+(plan.workflow.op_reply?'回读确认通过后回复 done，受阻时反馈原因。':'仅保留回复草稿。')));
+  else if(!trial&&plan.native_execution)box.append(el('p','notice','自动处理 · 使用本机 Codex，按规则执行读写操作'));
   else if(!trial&&plan.execution_mode==='auto')box.append(el('p','muted',(plan.workflow?.preparation_only?'本次自动分析并准备方案 · ':plan.workflow?.default_action?'本次未命中规则，自动选择能力并启动 · ':'本次由规则自动启动 · ')+(plan.allow_patch?'可生成修复补丁':'仅检查，不生成补丁')));
   box.append(el('h3','','待办 · '+(plan.title||'处理任务')));
   if(!trial&&t.status==='action_ready'&&!t.snapshot?.rule_decision?.auto_pending)box.append(el('p','muted','点击开始处理后按配置步骤核对资料并展示结果。补丁不会自动应用，消息不会自动发送，也不会上线。'));
   const details=el('details','task-plan');
   details.append(el('summary','','处理详情 · 原始目标、步骤和完成标准'),el('h4','','原始目标'),el('pre','',plan.goal||'待补充'));
-  if(plan.workflow?.operations?.length)details.append(el('p','muted','已选择能力：'+plan.workflow.operations.map(op=>({context:t.snapshot?.rule_preview?.operation==='order'?'浏览器只读核查':trial?'本机 Codex 只读工具':'聊天知识与本机只读工具',local:'本地资料',inspect:'代码检查',patch:'补丁建议'}[op.capability]||op.capability)+(op.project_id?' · '+(state.config.projects.find(p=>p.id===op.project_id)?.name||op.project_id):'')).join('；')));
+  if(plan.native_execution)details.append(el('p','muted','已选择能力：本机 Codex（含 MCP、Skills、插件及 Shell）'));
+  else if(plan.workflow?.operations?.length)details.append(el('p','muted','已选择能力：'+plan.workflow.operations.map(op=>({context:t.snapshot?.rule_preview?.operation==='order'?'浏览器只读核查':trial?'本机 Codex 只读工具':'聊天知识与本机只读工具',local:'本地资料',inspect:'代码检查',patch:'补丁建议'}[op.capability]||op.capability)+(op.project_id?' · '+(state.config.projects.find(p=>p.id===op.project_id)?.name||op.project_id):'')).join('；')));
   if(plan.workflow?.instructions)details.append(el('h4','','处理步骤'),el('pre','',plan.workflow.instructions),el('h4','','完成标准'),el('pre','',plan.workflow.completion));
   if(['action_ready','action_failed','action_blocked','action_replied','action_done'].includes(t.status))details.append(chromeReview(plan.goal||''));
   box.append(details);
   if(t.status==='action_running') {
     const confirming=plan.owner_review_stage==='confirm'||plan.owner_review_stage==='intent';
-    box.append(el('p','notice',plan.owner_review_stage==='intent'?'正在识别本轮指令，确认同意后复核并提交。':confirming?'已收到确认，正在复核并提交审核。请勿重复操作。':plan.owner_review_stage?'正在核查审核单，尚未提交。':'正在按处理步骤核对资料，可离开页面等待结果。'));
+    box.append(el('p','notice',plan.owner_review_stage==='auto'?'正在按规则核对审核单及授权，请勿重复操作。':plan.owner_review_stage==='intent'?'正在识别本轮指令，确认同意后复核并提交。':confirming?'已收到确认，正在复核并提交审核。请勿重复操作。':plan.owner_review_stage?'正在核查审核单，尚未提交。':'正在按处理步骤核对资料，可离开页面等待结果。'));
     const cancel=el('button','secondary','取消处理');cancel.disabled=confirming;cancel.onclick=action(async()=>{current=await api('/api/tasks/'+t.id+'/cancel-action',{version:t.version});renderDetail();await refresh();});box.append(cancel);
   }
   const context=t.snapshot?.conversation_context;
@@ -398,7 +419,7 @@ function renderAction(t,body) {
     box.append(el('p','muted','本轮重新选择 · '+result.selected_operations.map(op=>names[op.capability]+(op.project_id?' · '+(state.config.projects.find(p=>p.id===op.project_id)?.name||op.project_id):'')).join('、')));
   }
   if(result.tool_calls?.length){
-    box.append(el('h4','','MCP 实际调用记录'));
+    box.append(el('h4','','工具实际调用记录'));
     for(const call of result.tool_calls)box.append(el('p','',call.server+' / '+call.tool+' · '+(call.success?'成功':'失败或被拒绝')+(call.elapsed_ms==null?'':' · '+(call.elapsed_ms/1000).toFixed(2)+' 秒')));
   }else if(trial&&result.summary&&t.snapshot?.rule_preview?.operation!=='order')box.append(el('p','muted','本次未记录到 MCP 工具调用。'));
   if(result.summary) {
@@ -458,7 +479,7 @@ function actionRuleCard(rule) {
   const projects=[['','无需资料来源 / 请选择'],...state.config.projects.map(p=>[p.id,p.name])];
   if(rule.project_id&&!projects.some(p=>p[0]===rule.project_id))projects.push([rule.project_id,'项目已移除，请重新选择']);
   const project=choice('project_id','使用的本地资料来源（按能力选择）',projects,rule.project_id||'');
-  const cap=choice('capability','可用能力（高级选项，默认自动选择）',[['auto','自动选择（根据步骤和消息，可组合能力）'],['context','聊天知识与本机只读工具（MCP、Skills）'],['local','本地资料核对与总结'],['inspect','代码检查和问题定位'],['patch','生成修复补丁建议（不应用）'],['external','业务工具操作（尚未接入，转人工）']],rule.capability||'auto');
+  const cap=choice('capability','可用能力（高级选项，默认自动选择）',[['auto','自动选择（根据步骤和消息，可组合能力）'],['context','聊天知识与本机工具（权限跟随处理方式）'],['local','本地资料核对与总结'],['inspect','代码检查和问题定位'],['patch','生成修复补丁建议（不应用）'],['external','业务工具操作（尚未接入，转人工）']],rule.capability||'auto');
   const [stepsWrap,steps]=field('处理步骤（明确查什么、核对什么、如何处理）',rule.instructions||'','textarea');steps.dataset.ruleKey='instructions';stepsWrap.classList.add('wide');card.append(stepsWrap);
   const [doneWrap,done]=field('完成标准与转人工条件',rule.completion||'','textarea');done.dataset.ruleKey='completion';doneWrap.classList.add('wide');card.append(doneWrap);
   const panel=el('div','rule-replies wide');
@@ -468,7 +489,6 @@ function actionRuleCard(rule) {
     label.append(node,document.createTextNode(title));panel.append(label);
     return node;
   }
-  const reply=option('auto_reply','免审核自动回复',!!rule.auto_reply);
   const continuous=option('continuous','连续对话 · 10 分钟',!!rule.continuous);
   const handoff=option('handoff','失败转人工',rule.handoff!==false);
   const info=el('small','muted');panel.append(info);card.append(panel);
@@ -479,26 +499,20 @@ function actionRuleCard(rule) {
     if(!star){const title=el('span');const text=node.parentElement.firstChild;node.parentElement.insertBefore(title,text);title.append(text);star=el('span','required-mark',' *');star.setAttribute('aria-hidden','true');title.append(star);}
     star.hidden=!required;
   }
-  let ordinaryReply=rule.mode==='auto'&&!!rule.auto_reply;
   function toggleRule(){
     const ignored=mode.value==='ignore',answer=mode.value==='answer',automatic=answer||mode.value==='auto',auto=enabled.checked&&automatic;
     modeHint.textContent={
-      auto:'可读取资料并执行已接入、保存时确认的写入。回复可选。',
+      auto:'按规则查询、执行已接入的业务操作并自动回复。保存时统一确认权限。',
       answer:'只读查询，核实后自动回复。不能审批、修改配置或生成补丁。',
       manual:'先准备方案和草稿，由你确认后再处理和发送。',
       ignore:'命中后直接忽略，不执行任务或发送回复。'
     }[mode.value];
     panel.hidden=!automatic;
-    reply.parentElement.hidden=answer;
-    reply.checked=answer||(automatic&&ordinaryReply);
     for(const option of cap.options)option.disabled=answer&&['external','patch'].includes(option.value);
     if(answer&&['external','patch'].includes(cap.value))cap.value='auto';
-    if(!reply.checked)continuous.checked=false;
-    continuous.disabled=handoff.disabled=!reply.checked;
-    recipients.parentElement.hidden=!reply.checked;
-    info.textContent=answer?'自动应答只查询并回复。缺少必要信息会追问，核查失败时仅反馈处理状态。':reply.checked?
-      '保存后，监听范围内符合规则的新消息可直接以你的身份回复到原会话。已核实的部分回答和必要的非敏感追问也可自动发送，待办保留。建议指定会话 ID。连续对话仅限同一人在同一会话的相关追问，10 分钟内可省略关键词。失败不重发，关闭转人工后只在后台保留记录，送达不明仍提醒。':
-      '普通回复默认保留草稿。业务写入和处理结果反馈在保存时单独确认。';
+    if(!automatic)continuous.checked=false;
+    recipients.parentElement.hidden=!automatic;
+    info.textContent='核实后自动回复原会话，资料不足时可追问。连续对话仅限同一人在同一会话的相关追问。';
     cap.parentElement.hidden=stepsWrap.hidden=doneWrap.hidden=ignored;
     project.parentElement.hidden=ignored||['auto','context','external'].includes(cap.value);
     for(const key of ['name','mode','kind'])markRequired(card.querySelector('[data-rule-key="'+key+'"]'),true);
@@ -506,7 +520,6 @@ function actionRuleCard(rule) {
     markRequired(cap,!ignored);markRequired(steps,auto);markRequired(done,auto);
     markRequired(project,auto&&['local','inspect','patch'].includes(cap.value));
   }
-  reply.onchange=()=>{ordinaryReply=reply.checked;toggleRule();};
   enabled.onchange=mode.onchange=cap.onchange=toggleRule;toggleRule();
   if(['auto','answer'].includes(rule.mode)&&!rule.instructions)card.append(el('p','notice','请补充处理步骤和完成标准，再启用规则。'));
   card.append(el('p','muted',rule.account?'所属账号：'+rule.account:'启用并保存时绑定当前钉钉账号'));
@@ -535,97 +548,68 @@ $('add-action-rule').onclick=()=>{$('action-rules').append(actionRuleCard({id:'r
 $('add-project').onclick=()=>$('projects').append(projectCard({id:'project_'+Date.now(),keywords:[]}));
 $('private-mode').onchange=()=>{$('contacts-card').hidden=$('private-mode').value!=='contacts';};
 $('add-contact').onclick=()=>{$('contacts').append(contactRow({}));$('no-contacts').hidden=true;};
-function reviewRulePermissions(rules,projects,previous) {
-  if(!rules.length&&!previous.length)return true;
+function reviewRulePermissions(rules,projects,previous,plan) {
   const dialog=el('dialog','sop-dialog permission-review');
   dialog.id='rule-permissions';
   dialog.setAttribute('aria-labelledby','permissions-title');
   const heading=el('h2','','确认规则权限');heading.id='permissions-title';
-  dialog.append(heading,el('p','muted','请核对每条规则的范围和实际权限。处理步骤用于识别候选操作，未授权的写入只生成建议。'));
-  const checks=[];
-  for(const r of rules){
-    const old=previous.find(item=>item.id===r.id);
+  dialog.append(heading,el('p','muted','处理方式决定权限。确认后仅对新消息生效，不发布、不应用补丁。'));
+  const logins=Object.create(null),checks=[];
+  rules.forEach((r,i)=>{
+    const p=plan.rows[i],old=previous.find(item=>item.id===r.id);
     const card=el('section','permission-row');
     dialog.append(card);
-    const scope={private:'全部监听私聊',group:'全部监听群聊',all:'所有监听会话'}[r.kind];
-    card.append(el('strong','',(r.name||'未命名规则')+' · '+({auto:'自动处理',answer:'自动应答',manual:'人工确认',ignore:'直接忽略'})[r.mode]),el('p','muted',
-      (r.target?({private:'私聊',group:'群聊',all:'指定会话'}[r.kind]+' · '+r.target):scope)+' · '+(r.keywords.length?'须包含 '+r.keywords.join('、'):'按适用场景判断')+(r.exclude.length?' · 排除 '+r.exclude.join('、'):'')));
-    if(r.description)card.append(el('p','',r.description));
-    const sameScope=old&&old.kind===r.kind&&old.target===r.target;
-    if(!r.enabled||!['auto','answer'].includes(r.mode)){
-      card.append(el('p','muted',!r.enabled?'未启用，不执行操作':r.mode==='ignore'?'仅识别并忽略，不写入或回复':'转人工确认，不自动写入或回复'));
-      if(!r.enabled&&r.mode==='auto'&&sameScope&&old?.op_account&&['auto','context'].includes(r.capability)){
-        for(const k of ['op_account','op_all_private','op_reply','op_group_mentions','op_link_only'])if(k in old)r[k]=old[k];
-      }else if(old?.op_account)card.append(el('p','notice','保存后撤销原审批授权。'));
-      continue;
+    const scope=r.target||{private:'所有监听私聊',group:'所有监听群聊',all:'全部监听会话'}[r.kind];
+    const mode={auto:'自动处理',answer:'自动应答',manual:'人工确认',ignore:'直接忽略'}[r.mode];
+    card.append(el('strong','',r.name+' · '+mode),el('p','muted',scope+(r.keywords.length?' · 须包含 '+r.keywords.join('、'):'')+(r.exclude.length?' · 排除 '+r.exclude.join('、'):'')));
+    if(!p.reply){
+      card.append(el('p','',!r.enabled?'已停用，不执行或回复':r.mode==='ignore'?'仅匹配并忽略':'只准备方案与草稿，执行和发送需本人确认'));
+    }else{
+      const project=projects.find(x=>x.id===r.project_id);
+      const read=r.mode==='auto'&&!p.write?'本机 Codex 和已配置的工具':{context:'聊天、知识和只读工具',auto:'自动选择已授权资料和只读工具',inspect:'代码检查',local:'本地资料',patch:'补丁建议',external:'未接入，转人工'}[r.capability];
+      card.append(el('p','','读取 · '+read+(project?' · '+project.name:'')),
+        el('p','', '回复 · 自动回复原会话，含必要追问和失败反馈'+(r.continuous?' · 连续对话 10 分钟':'')+(r.progress_recipients?.length?' · 进度汇总接收人 '+r.progress_recipients.join('、'):'')));
+      if(p.write){
+        const notice='写入 · 自动通过'+p.label+(p.keys?.length?' · '+(p.keys[0]==='*'?'全部配置键':p.keys.join('、')):'');
+        card.append(el('p','notice',notice+(r.kind!=='private'?(p.link?'。群内直接 @ 我加唯一工单链接即可触发':'。群内仅直接 @ 我可触发'):'')+'。按会话、关键词和明确审批请求执行，无法校验自由文本中的额外条件或业务风险。'));
+        const [label,login]=field('审核登录名（须与后台账号一致）',p.login);
+        login.autocomplete='off';login.required=true;card.append(label);
+        login.oninput=()=>login.setCustomValidity('');
+        checks.push(()=>{
+          if(!/^[a-zA-Z0-9_.-]{2,64}$/.test(login.value.trim())){
+            login.setCustomValidity('请填写正确的审核登录名');login.reportValidity();return false;
+          }
+          logins[r.id]=login.value.trim();return true;
+        });
+      }else if(r.mode==='auto')card.append(el('p','notice','命中后可自动调用本机 MCP、Skills、插件、浏览器和 Shell，可能读取文件、使用登录态或修改数据。请核对会话范围和处理步骤。'));
+      else card.append(el('p','muted','只读，不自动提交业务操作'));
     }
-    const project=projects.find(p=>p.id===r.project_id);
-    const read={context:'聊天上下文、授权知识与只读工具',local:'本地资料',inspect:'项目代码',patch:'项目代码，可生成补丁建议，不应用',auto:'按需选择聊天知识、只读工具及已配置的资料或代码',external:'业务工具未接入，转人工'}[r.capability];
-    card.append(el('p','','读取 · '+read+(project?' · '+project.name:'')+(['context','auto'].includes(r.capability)&&state.config.browser_pages?.length?' · '+(state.config.browser_pages[0]==='*'?'允许任意网站':'已授权网页'):'')));
-    const text=[r.name,r.description,r.instructions,r.completion].join(' ');
-    const approval=/上线单|上线工单|线上工单|op\.yukework\.com/i.test(text)&&/审批|审核|复核/.test(text);
-    const eligible=r.mode==='auto'&&['private','group','all'].includes(r.kind)&&['auto','context'].includes(r.capability);
-    const reply=el('p'),write=el('p');
-    const general=r.auto_reply?'以你的身份自动回复原会话，含必要追问和失败反馈'+(r.continuous?'，10 分钟内支持连续追问':'')+(r.progress_recipients?.length?' · 进度汇总接收人 '+r.progress_recipients.join('、'):''):'仅保留草稿';
-    reply.textContent='回复 · '+general;
-    write.textContent=r.mode==='answer'?'写入 · 自动应答只读，不修改业务数据':'写入 · 不修改业务数据';
-    card.append(write,reply);
-    if(!eligible||(!approval&&!old?.op_account)){
-      if(old?.op_account)card.append(el('p','notice','当前范围或能力不支持审批，保存后撤销原授权。'));
-      else if(approval&&r.mode==='auto')card.append(el('p','muted','上线单审批请选择自动或聊天能力。'));
-      continue;
-    }
-    const [label,choice]=field('业务写入权限','','select');
-    for(const [value,title] of [['none','不允许写入'],['approve','通过 OP 上线单'],['ack','通过 OP 上线单并反馈处理结果']])choice.append(new Option(title,value));
-    if(r.kind!=='private')choice.append(new Option('通过并反馈，群里直接 @ 我加唯一工单链接即可触发','link_ack'));
-    const [loginLabel,login]=field('业务登录名（需与 OP 登录账号一致）',old?.op_account);
-    login.autocomplete='off';
-    const warning=el('p','notice');
-    card.append(label,loginLabel,warning);
-    const unchanged=sameScope&&['instructions','completion','description','capability','keywords','exclude'].every(k=>JSON.stringify(old[k])===JSON.stringify(r[k]));
-    choice.value=old?.op_account&&unchanged?(old.op_link_only?'link_ack':old.op_reply?'ack':'approve'):'none';
-    function update(){
-      const allow=choice.value!=='none',ack=['ack','link_ack'].includes(choice.value);
-      loginLabel.hidden=!allow;
-      write.textContent='写入 · '+(allow?'无需逐单确认，通过手动执行型 OP 上线单，不执行发布':'不修改业务数据');
-      reply.textContent='回复 · '+(allow?(ack?'本次审批回读通过后回复 done，已审批或处理受阻时反馈状态':'审批仅保留草稿')+'。其他请求'+general:general);
-      warning.hidden=!allow&&!old?.op_account;
-      warning.textContent=allow?(r.target?'仅限指定会话':scope)+(r.kind==='private'?'':'。群聊仅响应直接 @ 你的消息，群成员可触发审批，反馈将发到原群（开启回执时）')+(choice.value==='link_ack'?'。群里仅 @ 你并附一个工单链接就会申请通过，无需审批文字。私聊仍需明确请求':'')+'。核对账号与工单字段，不评估代码风险或执行文字中的额外检查。':'保存后撤销原审批授权。';
-    }
-    choice.onchange=update;update();
-    checks.push(()=>{
-      for(const k of ['op_account','op_all_private','op_reply','op_group_mentions','op_link_only'])delete r[k];
-      if(choice.value==='none')return true;
-      if(!/^[a-zA-Z0-9_.-]{2,64}$/.test(login.value.trim())){
-        login.setCustomValidity('请填写正确的业务登录名');login.reportValidity();return false;
-      }
-      r.op_account=login.value.trim();
-      if(r.kind!=='private')r.op_group_mentions=true;
-      else if(!r.target)r.op_all_private=true;
-      if(['ack','link_ack'].includes(choice.value))r.op_reply=true;
-      if(choice.value==='link_ack')r.op_link_only=true;
-      return true;
-    });
-    login.oninput=()=>login.setCustomValidity('');
-  }
+    if((old?.op_account&&p.write!=='order')||(old?.review_account&&p.write!=='config'))
+      card.append(el('p','notice','将撤销原业务写入权限'));
+  });
   for(const old of previous)if(!rules.some(r=>r.id===old.id))dialog.append(el('p','notice','删除规则并撤销授权 · '+old.name));
   const actions=el('div','actions'),cancel=el('button','secondary','取消'),save=el('button','primary','确认并保存');
   actions.append(cancel,save);dialog.append(actions);document.body.append(dialog);
   return new Promise(resolve=>{
     cancel.onclick=()=>dialog.close();
     save.onclick=()=>{if(checks.every(check=>check()))dialog.close('save');};
-    dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='save');};
+    dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='save'?{revision:plan.revision,logins}:null);};
     dialog.showModal();cancel.focus({preventScroll:true});dialog.scrollTop=0;
   });
 }
 $('save-settings').onclick=action(async()=>{
   const projects=[...$('projects').children].map(card=>{const p={id:card.dataset.id};for(const input of card.querySelectorAll('[data-key]'))p[input.dataset.key]=input.dataset.key==='keywords'?input.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean):input.value.trim();return p;});
   const contacts=[...$('contacts').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(input=>[input.dataset.key,input.value.trim()])));
-  const action_rules=[...$('action-rules').children].map(card=>{const r={id:card.dataset.id,account:card.dataset.account};for(const input of card.querySelectorAll('[data-rule-key]')){const k=input.dataset.ruleKey;r[k]=input.type==='checkbox'?input.checked:['keywords','exclude','progress_recipients'].includes(k)?input.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean):input.value.trim();}if(!r.auto_reply||!r.progress_recipients?.length)delete r.progress_recipients;return r;});
+  const action_rules=[...$('action-rules').children].map(card=>{const r={id:card.dataset.id,account:card.dataset.account};for(const input of card.querySelectorAll('[data-rule-key]')){const k=input.dataset.ruleKey;r[k]=input.type==='checkbox'?input.checked:['keywords','exclude','progress_recipients'].includes(k)?input.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean):input.value.trim();}if(!['auto','answer'].includes(r.mode)||!r.progress_recipients?.length)delete r.progress_recipients;return r;});
   const previous=state.config.action_rules||[];
-  if(!await reviewRulePermissions(action_rules,projects,previous))return;
+  let rule_confirmation;
+  if(action_rules.length||previous.length){
+    const plan=await api('/api/rules/preview',{action_rules,projects});
+    rule_confirmation=await reviewRulePermissions(action_rules,projects,previous,plan);
+    if(!rule_confirmation)return;
+  }
   if(JSON.stringify(previous)!==JSON.stringify(state.config.action_rules||[]))throw Error('规则已变化，请刷新后重新确认');
-  state.config=await api('/api/config',{...state.config,projects,contacts,action_rules,memory_enabled:$('memory-enabled').checked,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked,assistant_avatar:$('assistant-avatar').checked});$('action-rules').replaceChildren(...state.config.action_rules.map(actionRuleCard));$('no-action-rules').hidden=!!state.config.action_rules.length;toast('配置已保存，提醒与规则设置立即生效');
+  state.config=await api('/api/config',{...state.config,projects,contacts,action_rules,rule_confirmation,memory_enabled:$('memory-enabled').checked,private_mode:$('private-mode').value,profile:$('profile').value.trim(),model:$('model').value.trim(),listen_at:$('listen-at').checked,notifications:$('notifications').checked,assistant_avatar:$('assistant-avatar').checked});$('action-rules').replaceChildren(...state.config.action_rules.map(actionRuleCard));$('no-action-rules').hidden=!!state.config.action_rules.length;toast('配置已保存，提醒与规则设置立即生效');
 });
 $('save-action-rules').onclick=$('save-settings').onclick;
 $('reconnect').onclick=action(async()=>{await api('/api/reconnect',{});toast('正在重新连接钉钉');});
@@ -832,7 +816,17 @@ for(const [id,command] of [['knowledge-rebuild','rebuild'],['knowledge-rebuild-p
 async function loadCapabilities(){
   const data=await api('/api/capabilities');capabilityData=data;
   $('local-codex-source').textContent='配置来源：'+data.config_path+(data.config_exists?'':'（尚未找到配置文件）')+' · 无需在钉小助中另行保存';
-  const list=$('capability-list');list.replaceChildren();
+  const list=$('capability-list');list.replaceChildren(nativeDesktop());
+  if(data.inference){
+    const info=data.inference,last=info.last;
+    const summary=x=>[x.model||'CLI 默认模型',x.tier||'默认服务等级',x.effort||'默认推理强度'].join(' · ');
+    const runtime=el('article','capability-card');
+    runtime.append(el('strong','','Codex CLI '+(info.version||'')),el('p','muted',info.path),
+      el('p','','分析偏好 · '+summary(info)),el('p','muted','规则匹配使用低推理强度。'));
+    if(last?.path)runtime.append(el('p',last.fallback?'notice':'muted',
+      '最近成功请求'+(last.fallback?'（已回退）':'')+' · '+summary(last)+' · 排队 '+last.queued+' 秒 · 调用 '+last.elapsed+' 秒'));
+    list.append(runtime);
+  }
   const browser=el('article','capability-card');
   const status=el('p','muted',data.playwright?.remembered?'已记住授权，使用本机钥匙串自动连接。':data.playwright?.installed?'已找到本机服务，未记住授权时请在 Chrome 中允许使用新空白页。':'请安装 Node.js 和 Playwright MCP。');
   const extension=el('a','','安装官方 Chrome 扩展');

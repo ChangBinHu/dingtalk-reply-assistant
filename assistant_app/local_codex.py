@@ -1,5 +1,8 @@
 """Read native Codex configuration afresh; no second maintained tool configuration."""
 import json
+import subprocess
+from functools import lru_cache
+from subprocess import Popen as Probe
 import os
 import re
 from urllib.parse import urlencode
@@ -14,11 +17,69 @@ MCP_KEYS=('command','args','cwd','env','env_vars','url','bearer_token_env_var','
 
 def home():return Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex').expanduser().resolve()
 
+DESKTOP='/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
+TEAM='anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2" and identifier "codex"'
+
+
+def candidates():
+    paths=[DESKTOP,shutil.which('codex'),'/opt/homebrew/bin/codex','/usr/local/bin/codex',
+           str(Path.home()/'.local/bin/codex')]
+    return [path for path in dict.fromkeys(paths) if path and os.access(path,os.X_OK) and Path(path).is_file()]
+
+
+def probe(args):
+    with Probe(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
+        try:
+            data=proc.communicate(timeout=4)[0]
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise
+        return data.decode(errors='replace').strip() if proc.returncode==0 else ''
+
+
+@lru_cache(maxsize=16)
+def checked_version(path,identity):
+    if path==DESKTOP:
+        with Probe(['/usr/bin/codesign','--verify','--strict','-R='+TEAM,path],
+                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as proc:
+            try:
+                if proc.wait(timeout=6):return ''
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise
+    match=re.fullmatch(r'codex-cli ([0-9]+[.][0-9]+[.][0-9]+[a-zA-Z0-9.+-]*)',probe([path,'--version']))
+    if not match:return ''
+    help_text=probe([path,'exec','--help'])
+    flags=('--ignore-user-config','--ignore-rules','--output-schema','--strict-config','--ephemeral')
+    return match[1] if all(flag in help_text for flag in flags) else ''
+
+
+def version(path):
+    try:
+        stat=Path(path).stat()
+        return checked_version(path,(stat.st_dev,stat.st_ino,stat.st_mtime_ns,stat.st_size))
+    except (OSError,subprocess.TimeoutExpired):
+        return ''
+
+
 def command():
-    candidates=[shutil.which('codex'),'/opt/homebrew/bin/codex','/usr/local/bin/codex',str(Path.home()/'.local/bin/codex')]
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file() and os.access(candidate,os.X_OK):return str(candidate)
-    raise ValueError('复用本机能力需要完整 Codex CLI；请先安装并登录，精简内置 CLI 不提供全部工具运行依赖')
+    for path in candidates():
+        if version(path):return path
+    raise ValueError('未找到兼容的本机 Codex CLI，暂不能复用本机工具')
+
+
+def inference_command():
+    from .runtime import codex_command
+    try:return command()
+    except ValueError:return codex_command()
+
+
+def reasoning_effort():
+    try:_,cfg=read()
+    except (ValueError,OSError):return ''
+    value=cfg.get('model_reasoning_effort')
+    return value if cfg.get('model_provider','openai')=='openai' and value in ('none','minimal','low','medium','high','xhigh') else ''
 
 
 def read():
@@ -63,8 +124,8 @@ def overview():
     except ValueError:binary=''
     return dict(cli_path=binary,cli_available=bool(binary),source='local_codex',home=str(root),config_path=str(root/'config.toml'),config_exists=(root/'config.toml').is_file(),servers=servers,skills=skills,
                 chrome=chrome_status(root,cfg),
-                message='配置由本机 Codex 维护；每次待办重新读取。自动核查支持只读 MCP 工具及经核验的查询工具，不执行写操作。',
-                limitations=['不继承 shell、通知钩子、插件执行权限和免确认写权限。','桌面专属浏览器工具不会自动变成 CLI 能力。','Skills 可发现；依赖被禁用工具的步骤无法执行。'])
+                message='配置由本机 Codex 维护；每次待办重新读取。自动处理按规则调用本机 Codex。自动应答和试运行只读。',
+                limitations=['自动处理继承本机工具配置和权限，可执行命令及读写操作。','桌面专属浏览器工具不会自动变成 CLI 能力。','工具是否可用取决于本机安装、登录和 Codex 自身权限。'])
 
 def toml(value):
     if isinstance(value,str):return json.dumps(value,ensure_ascii=False)
@@ -162,3 +223,31 @@ def routing_catalog():
     except (OSError, ValueError, RuntimeError):
         pass
     return dict(mcp=[],skills=[])
+
+
+def native_handoff(goal):
+    """User-reviewed desktop composer, including desktop-only tools."""
+    from .chat_knowledge import SENSITIVE
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 2000:
+        raise ValueError('请输入 1～2000 字的任务')
+    if SENSITIVE.search(goal) or re.search(r'(?i)plugin://|codex://|(?:token|cookie|signature|sessionid)\s*[:=]|bearer\s+\S+|https?://[^/\s]*@', goal):
+        raise ValueError('请移除凭据、签名参数或其他插件链接后重试')
+    return 'codex://new?' + urlencode({'prompt': goal.strip()})
+
+
+def native_rule(source, automatic, decision, rules):
+    """Called only after account, scope, revision and operations revalidation."""
+    if not automatic or source!='live' or decision.get('mode')!='auto':
+        return False
+    if any(decision.get(k) for k in ('trial','preparation_only','default_action','clarify_only',
+                                    'op_approval','op_inquiry','review_lookup','no_rule_match')):
+        return False
+    indexed={r['id']:r for r in rules}
+    ids=decision.get('rule_ids',[])
+    for key in ids:
+        r=indexed.get(key)
+        if not r or not r['enabled'] or r['mode']!='auto' or r.get('op_account') or r.get('review_account'):
+            return False
+        if any(not r.get(k) or r[k]!=decision.get(k) for k in ('instructions','completion')):
+            return False
+    return bool(ids)

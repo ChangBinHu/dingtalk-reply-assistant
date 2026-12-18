@@ -42,6 +42,8 @@ class HttpTests(unittest.TestCase):
         with patch('assistant_app.local_codex.overview',return_value={'source':'local_codex','servers':[],'skills':[]}) as read:
             code,data=self.request('GET','/api/capabilities')
             self.assertEqual(code,200);self.assertEqual(data['source'],'local_codex');read.assert_called_once()
+            self.assertIn('version',data['inference'])
+            self.assertIn('tier',data['inference'])
         self.assertEqual(self.request('POST','/api/capabilities',{'action':'save'},self.headers())[0],404)
 
     def test_task_list_keeps_only_image_matching_context(self):
@@ -159,6 +161,22 @@ class HttpTests(unittest.TestCase):
         code, data = self.request('POST', '/api/sample', {'text': 'Crushie 故事聊天列表'}, self.headers())
         self.assertEqual(code, 200)
         self.assertEqual(data['source'], 'sample')
+        self.assertFalse(self.sent)
+
+    def test_unified_permission_preview_and_save(self):
+        from tests.test_rule_permissions import example
+        from unittest.mock import patch
+        cfg=dict(self.service.config.get(),action_rules=[example()])
+        code,plan=self.request('POST','/api/rules/preview',cfg,self.headers())
+        self.assertEqual(code,200)
+        self.assertEqual(plan['rows'][0]['write'],'config')
+        self.assertFalse(self.service.config.get()['action_rules'])
+        self.assertEqual(self.request('POST','/api/config',cfg,self.headers())[0],400)
+        cfg['rule_confirmation']=dict(revision=plan['revision'],logins={'r':'owner'})
+        with patch.object(self.service,'knowledge_profile',return_value='corp:me'):
+            code,data=self.request('POST','/api/config',cfg,self.headers())
+        self.assertEqual(code,200,data)
+        self.assertTrue(data['action_rules'][0]['review_reply'])
         self.assertFalse(self.sent)
 
     def test_notification_settings_apply_without_restarting_message_listeners(self):

@@ -81,8 +81,8 @@ class RuleLatency(unittest.TestCase):
                 client=analysis.Codex(name)
                 client.routing=True
                 client.complete('test',{})
-                self.assertEqual(client._model_override,name)
-                self.assertFalse(client._tier)
+                self.assertEqual(client._model_override,name or 'desktop')
+                self.assertEqual(client._tier,'priority')
 
     def test_limited_service_routes_to_readonly_once(self):
         import tempfile
