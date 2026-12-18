@@ -3,6 +3,7 @@ import ctypes as ct
 import re
 import subprocess
 import sys
+import threading
 
 
 class BrowserError(ValueError):
@@ -29,7 +30,26 @@ return text returned of result"""
     return parse_token(result.stdout.decode(errors='replace'))
 
 
+_tokens = {}
+_token_lock = threading.Lock()
+
+
 def keychain(action,value=None,*,service=b'local.dingcode.floating.Playwright'):
+    # Serialize initial reads and credential changes. Never cache misses or errors.
+    with _token_lock:
+        if action == 'read' and service in _tokens:
+            return _tokens[service]
+        result = _keychain(action,value,service=service)
+        if action == 'save':
+            _tokens[service] = parse_token(value)
+        elif action == 'read' and result:
+            _tokens[service] = result
+        elif action == 'remove' or (action == 'exists' and not result):
+            _tokens.pop(service,None)
+        return result
+
+
+def _keychain(action,value,*,service):
     if sys.platform!='darwin':
         if action in ('exists','read'):return None
         raise BrowserError('仅支持 macOS 钥匙串')

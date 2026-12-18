@@ -156,6 +156,18 @@ def smoke_conflict(harness, binary, root):
         server.shutdown();server.server_close();thread.join()
 
 
+def backend_sign(sign, identity):
+    # PyInstaller otherwise derives an identifier from the changing Mach-O UUID.
+    identifier = 'local.dingcode.floating.backend'
+    if identity is None:
+        return [*sign, '--identifier', identifier]
+    from scripts.floating import signing_requirement
+    fingerprint = identity['fingerprint']
+    requirement = signing_requirement(fingerprint,backend=True)
+    return ['codesign','--force','--sign',fingerprint,'--keychain',identity['keychain'],
+            '--timestamp=none','--identifier',identifier,'--requirements','='+requirement]
+
+
 def build(args):
     validate_version(args.version);validate_release(args.release,args.identity,args.notary_profile)
     if sys.platform!='darwin': raise ValueError('仅支持在 macOS 上构建')
@@ -203,15 +215,21 @@ def build(args):
         (resources/'build.json').write_text(json.dumps(metadata,indent=2)+'\n')
         sign=['codesign','--force','--sign',args.identity if args.release else '-']
         sign+=['--timestamp','--options','runtime'] if args.release else ['--timestamp=none']
+        backend=resources/'backend/DingCodeBackend'
+        local_identity=None
+        if not args.release and '.local.' in args.version:
+            from scripts.floating import SIGNING
+            if SIGNING.exists():
+                local_identity=json.loads(SIGNING.read_text())
         # Sign nested Mach-O files explicitly; --deep signing skips resource binaries.
         for file in sorted(resources.rglob('*'),key=lambda p:len(p.parts),reverse=True):
             if file.is_file() and not file.is_symlink():
                 with file.open('rb') as stream: magic=stream.read(4)
-                if magic in MACH_MAGICS: run(*sign,file)
+                if magic in MACH_MAGICS:
+                    run(*(backend_sign(sign,local_identity) if file==backend else sign),file)
         for framework in resources.rglob('*.framework'): run(*sign,framework)
         run(*sign,app)
         run('codesign','--verify','--deep','--strict',app)
-        backend=resources/'backend/DingCodeBackend'
         run('lipo',binary,'-verify_arch',arch)
         run('lipo',backend,'-verify_arch',arch)
         smoke_backend(backend,temp)

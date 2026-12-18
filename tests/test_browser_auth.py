@@ -30,3 +30,28 @@ class BrowserAuthTests(unittest.TestCase):
             with b.Session(['node','cli.js'],'/tmp',lambda:False):pass
             self.assertNotIn('t'*43,str(process.call_args.args))
             self.assertEqual(process.call_args.kwargs['env']['PLAYWRIGHT_MCP_EXTENSION_TOKEN'],'t'*43)
+
+    def test_process_cache(self):
+        from assistant_app import browser_auth as auth
+        from concurrent.futures import ThreadPoolExecutor
+        def read():
+            return auth.keychain('read',service=b'test')
+        with patch.object(auth,'_keychain',return_value='a'*43) as native:
+            with ThreadPoolExecutor(4) as pool:
+                self.assertEqual(list(pool.map(lambda _:read(),range(12))),['a'*43]*12)
+            self.assertEqual(native.call_count,1)
+            auth.keychain('save','b'*43,service=b'test')
+            self.assertEqual(read(),'b'*43)
+            native.side_effect=auth.BrowserError('denied')
+            with self.assertRaises(auth.BrowserError):
+                auth.keychain('save','c'*43,service=b'test')
+            self.assertEqual(read(),'b'*43)
+            native.side_effect=None
+            auth.keychain('remove',service=b'test')
+            native.return_value=None
+            self.assertIsNone(read())
+            native.return_value='d'*43
+            self.assertEqual(read(),'d'*43)
+            native.return_value=False
+            self.assertFalse(auth.keychain('exists',service=b'test'))
+            self.assertFalse(read())

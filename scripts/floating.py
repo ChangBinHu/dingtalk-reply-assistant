@@ -20,10 +20,11 @@ SIGNING = Path.home() / 'Library/Application Support/DingCodeAssistant/signing.j
 CERT_NAME = 'DingCode Floating Local Signing'
 
 
-def signing_requirement(fingerprint):
+def signing_requirement(fingerprint, *, backend=False):
     if not isinstance(fingerprint, str) or not re.fullmatch(r'[A-F0-9]{40}', fingerprint):
         raise ValueError('需要固定签名证书 SHA-1，不允许临时签名')
-    return 'designated => identifier "local.dingcode.floating" and certificate leaf = H"'+fingerprint+'"'
+    identifier = 'local.dingcode.floating.backend' if backend else 'local.dingcode.floating'
+    return 'designated => identifier "'+identifier+'" and certificate leaf = H"'+fingerprint+'"'
 
 
 def init_signing():

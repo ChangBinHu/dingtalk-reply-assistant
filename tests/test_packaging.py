@@ -27,3 +27,13 @@ class PackagingTests(unittest.TestCase):
     def test_packaged_resources_are_explicit_not_a_copy_of_workspace(self):
         package=self.module()
         self.assertEqual(package.WEB_FILES, ('index.html', 'app.js', 'style.css'))
+
+    def test_stable_backend_signature(self):
+        package=self.module()
+        identity=dict(fingerprint='A'*40,keychain='login')
+        args=package.backend_sign(['codesign','--sign','-'],identity)
+        self.assertIn('local.dingcode.floating.backend',args)
+        self.assertIn('A'*40,args)
+        self.assertNotIn('-',args)
+        self.assertIn('certificate leaf',args[-1])
+        self.assertIn('Developer ID',package.backend_sign(['codesign','--sign','Developer ID'],None))
