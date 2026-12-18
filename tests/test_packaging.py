@@ -37,3 +37,20 @@ class PackagingTests(unittest.TestCase):
         self.assertNotIn('-',args)
         self.assertIn('certificate leaf',args[-1])
         self.assertIn('Developer ID',package.backend_sign(['codesign','--sign','Developer ID'],None))
+
+    def test_helper_reuse_requires_matching_signature(self):
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        package=self.module()
+        with TemporaryDirectory() as tmp:
+            src=Path(tmp)/'previous'
+            dest=Path(tmp)/'next'
+            src.write_bytes(b'unchanged')
+            with patch.object(package.subprocess,'run') as verify:
+                verify.return_value.returncode=1
+                self.assertFalse(package.reuse_helper(src,dest,'trusted'))
+                self.assertFalse(dest.exists())
+                verify.return_value.returncode=0
+                self.assertTrue(package.reuse_helper(src,dest,'trusted'))
+                self.assertEqual(dest.read_bytes(),src.read_bytes())
+                self.assertIn('=trusted',verify.call_args.args[0])

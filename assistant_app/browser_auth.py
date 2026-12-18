@@ -1,5 +1,7 @@
 """Local Playwright credentials. Never return secrets through the HTTP API."""
 import ctypes as ct
+import hashlib
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -49,7 +51,35 @@ def keychain(action,value=None,*,service=b'local.dingcode.floating.Playwright'):
         return result
 
 
+def _bridge(path,digest,action,value=None):
+    if action not in ('probe','exists','read','save','remove'):
+        raise BrowserError('不支持的钥匙串操作')
+    try:
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
+            raise BrowserError('浏览器授权组件校验失败，请重新安装钉小助')
+        data=parse_token(value).encode() if action=='save' else b''
+        result=subprocess.run([str(path),action],input=data,stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,env={},timeout=120)
+    except (OSError,subprocess.TimeoutExpired):
+        raise BrowserError('浏览器授权组件不可用或授权超时') from None
+    if result.returncode==3 and action in ('exists','read'):
+        return False if action=='exists' else None
+    if result.returncode:
+        raise BrowserError('无法访问浏览器授权，请检查应用签名和登录钥匙串权限')
+    if action=='read':
+        return parse_token(result.stdout.decode(errors='replace'))
+    if action in ('exists','probe'):
+        return True
+
+
 def _keychain(action,value,*,service):
+    if getattr(sys,'frozen',False):
+        from ding_keychain_build import DIGEST
+        if DIGEST:
+            if service!=b'local.dingcode.floating.Playwright':
+                raise BrowserError('不支持的钥匙串条目')
+            return _bridge(Path(sys.executable).with_name('DingCodeKeychain'),DIGEST,action,value)
+
     if sys.platform!='darwin':
         if action in ('exists','read'):return None
         raise BrowserError('仅支持 macOS 钥匙串')

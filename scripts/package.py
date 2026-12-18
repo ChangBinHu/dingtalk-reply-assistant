@@ -168,6 +168,42 @@ def backend_sign(sign, identity):
             '--timestamp=none','--identifier',identifier,'--requirements','='+requirement]
 
 
+def reuse_helper(source,dest,requirement):
+    if source.is_symlink() or not source.is_file():
+        return False
+    shutil.copyfile(source,dest)
+    dest.chmod(0o755)
+    check=subprocess.run(['codesign','--verify','--strict','-R','='+requirement,dest],
+                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    if check.returncode:
+        dest.unlink()
+        return False
+    return True
+
+
+def build_helper(helper,local_identity,release_identity):
+    from scripts.floating import APP,signing_requirement
+    src=ROOT/'native/DingCodeKeychain.c'
+    identifier='local.dingcode.floating.keychain'
+    if local_identity:
+        # Bind the source revision into the signed identifier. Only reuse a
+        # matching component from this machine, never an unsigned build cache.
+        fingerprint=local_identity['fingerprint']
+        signing_requirement(fingerprint)
+        identifier+='.'+platform.machine()+'.'+hashlib.sha256(src.read_bytes()).hexdigest()
+        requirement=f'identifier "{identifier}" and certificate leaf = H"{fingerprint}"'
+        previous=APP/'Contents/Resources/backend'/helper.name
+        if reuse_helper(previous,helper,requirement):
+            return
+        signing=['--sign',fingerprint,'--keychain',local_identity['keychain'],'--timestamp=none']
+    else:
+        signing=['--sign',release_identity,'--timestamp']
+    run('clang','-O2','-Wno-deprecated-declarations',src,
+        '-framework','Security','-framework','CoreFoundation','-o',helper)
+    run('codesign','--force',*signing,'--options','runtime','--identifier',identifier,helper)
+    run('codesign','--verify','--strict',helper)
+
+
 def build(args):
     validate_version(args.version);validate_release(args.release,args.identity,args.notary_profile)
     if sys.platform!='darwin': raise ValueError('仅支持在 macOS 上构建')
@@ -182,8 +218,20 @@ def build(args):
     with tempfile.TemporaryDirectory(prefix='dingcode-package-') as temp:
         temp=Path(temp);web=temp/'web';web.mkdir()
         for name in WEB_FILES: shutil.copyfile(ROOT/'web'/name,web/name)
+        local_identity=None
+        if not args.release and '.local.' in args.version:
+            from scripts.floating import SIGNING
+            if SIGNING.exists():
+                local_identity=json.loads(SIGNING.read_text())
+        # Ad-hoc builds cannot authenticate a caller by certificate.
+        helper=temp/'DingCodeKeychain'
+        digest=''
+        if local_identity or args.release:
+            build_helper(helper,local_identity,args.identity)
+            digest=hashlib.sha256(helper.read_bytes()).hexdigest()
+        (temp/'ding_keychain_build.py').write_text(f'DIGEST = {digest!r}\n')
         command=[sys.executable,'-m','PyInstaller','--noconfirm','--clean','--onedir',
-                 '--name','DingCodeBackend','--paths',str(ROOT),'--distpath',str(temp/'frozen'),
+                 '--name','DingCodeBackend','--paths',str(ROOT),'--paths',str(temp),'--hidden-import','ding_keychain_build','--distpath',str(temp/'frozen'),
                  '--workpath',str(temp/'work'),'--specpath',str(temp),
                  '--add-data',str(web)+':web','--exclude-module','tkinter',
                  '--exclude-module','unittest','--exclude-module','pydoc']
@@ -216,11 +264,6 @@ def build(args):
         sign=['codesign','--force','--sign',args.identity if args.release else '-']
         sign+=['--timestamp','--options','runtime'] if args.release else ['--timestamp=none']
         backend=resources/'backend/DingCodeBackend'
-        local_identity=None
-        if not args.release and '.local.' in args.version:
-            from scripts.floating import SIGNING
-            if SIGNING.exists():
-                local_identity=json.loads(SIGNING.read_text())
         # Sign nested Mach-O files explicitly; --deep signing skips resource binaries.
         for file in sorted(resources.rglob('*'),key=lambda p:len(p.parts),reverse=True):
             if file.is_file() and not file.is_symlink():
@@ -228,6 +271,10 @@ def build(args):
                 if magic in MACH_MAGICS:
                     run(*(backend_sign(sign,local_identity) if file==backend else sign),file)
         for framework in resources.rglob('*.framework'): run(*sign,framework)
+        if digest:
+            # Copy after the signing pass so the pinned bytes remain unchanged.
+            shutil.copy2(helper,backend.with_name(helper.name))
+            run(backend,'--probe-keychain-component')
         run(*sign,app)
         run('codesign','--verify','--deep','--strict',app)
         run('lipo',binary,'-verify_arch',arch)

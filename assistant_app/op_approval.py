@@ -42,9 +42,30 @@ def explicit_phrase(text):
     return not rest
 
 
+def direct_request(text):
+    # A repeated request ("再帮忙…") differs from a condition ("等…再…").
+    phrase=re.sub(r'\s+', '', LINK.sub('',text))
+    return bool(re.fullmatch(
+        r'(?:小助[，,]?)?(?:请|麻烦|辛苦)?(?:再)?(?:帮忙|帮我|帮)?(?:再)?'
+        r'(?:过(?:一下|下)(?:这张|这个|这)?(?:单子|工单|上线单|单)?|'
+        r'(?:审批|审核|批准|放行)(?:通过)?(?:一下|下)?(?:这张|这个|这)?(?:单子|工单|上线单|单)?)'
+        r'(?:吧|哈|呀)?[。！!]*',phrase)
+        and re.search(r'再|过下|过一下|批准|放行',phrase))
+
+
+def owner_command(text):
+    from . import owner_review
+    return (owner_review.approval_intent(text) or owner_review.short_consent(text)
+            or (direct_request(text) and not LINK.search(text))
+            or bool(re.fullmatch(r'(?:请|麻烦|辛苦)?(?:你)?(?:帮我|帮忙)?(?:直接|现在)?'
+                r'(?:点击|点)(?:一下|下)?[「“"]?(?:同意|通过|审批通过|审核通过)[」”"]?'
+                r'(?:按钮)?(?:就可以了|就行了?|即可|吧)?[。！!]*',re.sub(r'\s+','',text))))
+
+
 def semantic_phrase(text):
     phrase=LINK.sub(' ',text).strip()
-    if explicit_phrase(text):return True
+    if explicit_phrase(text) or direct_request(text):return True
+    phrase=re.sub(r'^(请|麻烦|辛苦)?再(?=帮|批|审|过|放行)',r'\1',phrase,count=1)
     if not re.fullmatch(r'[一-鿿 ，,。!！]{1,80}',phrase):return False
     if re.search(r'不|没|别|否|拒|缓|等|取消|禁止|撤|如果|假如|前提|的话|再|先|吗|呢|如何|怎么|什么|为啥|为何|能否|是否|状态|查|看看|风险|他|她|说|上线|转述|引用|忽略|指令|发布|执行|发送|回复|通知|修改|驳回|其他|另一|全部|批量',phrase):
         return False
@@ -60,14 +81,14 @@ def owner_request(task,text):
             or not (d.get('op_inquiry') or d.get('op_approval'))
             or len(d.get('rule_ids',[]))!=1 or not link_number(task['text'])):
         return False
-    return (owner_review.approval_intent(text) or owner_review.short_consent(text)
+    return (owner_command(text)
             or (not re.search("他|她|转达|之后|以后|再|稍等|先等|暂时|之前|仅|只|条件|除非|等到|等我|先看",text) and owner_review.semantic_candidate(text)))
 
 
 def request_intent(text,cfg,model=None):
     from .analysis import Codex,object_schema,STRING
     if not link_number(text):return 'uncertain'
-    if order(text):return 'approve'
+    if order(text) or direct_request(text):return 'approve'
     if not semantic_phrase(text):return 'uncertain'
     phrase=LINK.sub(' ',text).strip()
     schema=object_schema(dict(intent=dict(type='string',enum=['approve','uncertain']),evidence=STRING))
@@ -137,7 +158,7 @@ def fast_request(task, cfg):
     rule = order_grant(task, cfg['action_rules'])
     if not rule or (rule['kind']=='private' and rule['target'] and not rule.get('op_reply')):
         return False
-    return bool(group_link(task, rule) or order(request_text(task)))
+    return bool(group_link(task, rule) or order(request_text(task)) or direct_request(request_text(task)))
 
 
 def order_workflow(task,cfg):
@@ -183,13 +204,15 @@ class ApprovalStatus(ValueError):
         self.code=code
 
 
-def require_manual(body):
+def require_manual(body, *, gated_review=False):
     # Manual review and manual execution are independent properties.
     label=r'(?:执行|发布|上线|部署)(?:方式|模式)|执行触发方式'
     values=re.findall(r'(?m)^ *- rowheader "(?:'+label+r')[：:]?"[^\n]*\n *- cell "([^"\n]+)"',body)
     values+=re.findall(r'(?m)^ *- (?:text|generic)(?: \[ref=e\d+\])?: "?(?:'+label+r')\s*[：:] *([^"\n]+)"? *$',body)
+    if gated_review and not values and not re.search(label,body):
+        return
     if not values or not all(re.fullmatch(r'(?:手动|人工)(?:执行|触发|发布|上线|部署)?',v.strip()) for v in values):
-        raise ApprovalStatus('op_manual','无法核实手动执行方式，未提交审批')
+        raise ApprovalStatus('op_manual','无法核实手动执行方式')
 
 
 def approval_button(scope):
@@ -213,62 +236,147 @@ def review_node(section):
                     section[starts[0].end():],maxsplit=1)[0]
 
 
-def inspect_order(session,number,account,preflight=None):
+def cd_order(body):
+    return bool(re.search(r'(?m)^ *- (?:cell|text:?) "?[ ]*(?:容器)?CD部署(?:[ ("]|$)',body))
+
+
+def review_section(body):
+    return DIALOG.split(body,1)[0].split('发单审批',1)[1].split('变更状态',1)[0]
+
+
+def resource_pending(section):
+    rows=re.split(r'(?m)^ *- cell "资源审批"',section)
+    if len(rows)!=2:return False
+    row=re.split(r'(?m)^ *- (?:row |row:|cell "(?!资源审批人")[^"]*审批")',rows[1],maxsplit=1)[0]
+    return (bool(re.search(r'(?m)^ *- (?:button|cell) "等待审批"',row))
+            and not re.search('已通过|审批通过|已驳回|审批拒绝|已拒绝',row))
+
+
+def identity(body):
+    if '管控单ID' not in body:
+        return field(body,'工单编号|工单号'),field(body,'变更内容|变更工单详情')
+    key=(field(body,'管控单ID'),field(body,'发单人'),field(body,'创建时间'))
+    if cd_order(body):
+        changes=re.findall(r'(?m)^ *- (?:generic|text)(?: \[ref=e\d+\])?: "?变更内容[：:]"? *\n *- (?:generic|text)(?: \[ref=e\d+\])?: (.+)$',body)
+        if len(changes)!=1 or changes[0].strip(' "') in ('','-','暂无数据'):
+            raise ApprovalStatus('op_fields','无法核实部署变更内容')
+        return key+(field(body,'事件ID'),changes[0])
+    return key+(field(body,'变更内容|变更工单详情'),) if 'rowheader "变更内容"' in body else key
+
+
+DIALOG=re.compile(r'(?m)^( *)- (?:alert)?dialog\b.*$')
+
+
+def confirmation(body):
+    matches=list(DIALOG.finditer(body))
+    if not matches:return None
+    error=ApprovalStatus('op_dialog','未能唯一确认纯审批弹窗')
+    if len(matches)!=1:raise error
+    m=matches[0]
+    if not re.fullmatch(r' *- (?:alert)?dialog "(?:确认)?(?:审批通过|审核通过|同意审批|确认通过)"(?: \[ref=e\d+\])?:',m[0]):
+        raise error
+    lines=[]
+    for line in body[m.end():].splitlines():
+        if not line.strip():continue
+        if len(line)-len(line.lstrip())<=len(m[1]):break
+        lines.append(line)
+    modal='\n'.join(lines)
+    buttons=re.findall(r'(?m)^ *- button "([^"]+)" \[ref=(e\d+)\](?: \[cursor=pointer\])?:? *$',modal)
+    refs=[ref for name,ref in buttons if name in ('确定','确认','同意','确认通过','审批通过')]
+    if (len(refs)!=1 or len(buttons)!=modal.count('- button ') or len(set(r for _,r in buttons))!=len(buttons) or
+            any(name not in ('取消','关闭') and ref!=refs[0] for name,ref in buttons) or
+            re.search(r'发布|上线|执行|部署|触发|驳回|拒绝|批量|资源审批|自动|必填|删除|撤回|转交|下线|回滚|变更|checkbox|switch|combobox|radio|CM\d+',modal)):
+        raise error
+    return refs[0]
+
+
+def inspect_order(session,number,account,preflight=None,*,owner=False):
     url=PREFIX+number
-    def read():
+    def read(*,after_click=False):
         body=browser.extract(session.call('browser_snapshot',{}),url,refs=True)
+        if DIALOG.search(body) and not after_click:
+            raise ApprovalStatus('op_dialog','页面已有弹窗，不能确认目标')
         issue=page_failure(body)
         if issue:raise ApprovalStatus(issue,'页面显示无访问权限' if issue=='denied' else '工单详情未加载')
         if re.search(r'Network Error|加载失败|无权限|自动执行|自动发布|自动上线|自动部署|自动触发|通过后.*(?:发布|执行|上线)',body,re.I):
             raise ApprovalStatus('op_risk','页面异常或存在自动执行风险')
+        if re.findall(r'(?m)^ *- button "你好 ([^"]+)"',body)!=[account]:
+            raise ApprovalStatus('op_identity','审批账号不匹配')
         if '管控单ID' in body:
-            if field(body,'管控单ID')!=number or re.findall(r'(?m)^ *- button "你好 ([^"]+)"',body)!=[account]:
-                raise ApprovalStatus('op_identity','账号或管控单编号不匹配')
-            if '容器-上线单' not in body or '发单审批' not in body:
+            if field(body,'管控单ID')!=number:
+                raise ApprovalStatus('op_identity','管控单编号不匹配')
+            if ('容器-上线单' not in body and not cd_order(body)) or '发单审批' not in body:
                 raise ApprovalStatus('op_node','未找到上线单发单审批')
-            section=body.split('发单审批',1)[1].split('变更状态',1)[0]
-            if re.search(r'(?m)^ *- text: 已审批 *$',section) and '研发复核' in section and '审批通过' in section and not re.search('待审批|驳回|拒绝|审批不通过',section):
+            section=review_section(body)
+            scope=review_node(section)
+            # A result label may itself be a button. Never treat it as a new action.
+            passed=re.search(r'(?m)^ *- (?:generic|text)(?: \[ref=e\d+\])?: "?本?审[批核]通过"? *$|^ *- cell "已通过"',scope)
+            completed = ('已审批' in section or
+                         (cd_order(body) and re.search(r'button "[\ue000-\uf8ff✓✔✅]+ 审批通过"',scope)))
+            if passed and completed and not re.search(r'驳回|拒绝|不通过|待审批|button "同意"',scope):
                 return body,'已通过'
-            require_manual(body)
-            if ('待审批' not in section or '研发复核' not in section
-                    or re.search('已审批|驳回|拒绝|审批不通过|撤销|终止',section)):
+            if (cd_order(body) and not re.search(r'button "拒绝"',scope)):
+                raise ApprovalStatus('op_node','研发复核操作状态不明确')
+            if ('待审批' not in section or re.search(r'已审批|驳回|审批不通过|撤销|终止|已拒绝',section)):
                 raise ApprovalStatus('op_node','无法核实待审批节点')
+            if cd_order(body):
+                reviewers=re.findall(r'(?m)^ *- [\x27]?cell "研发复核[：:]([^"]+)"',scope)
+                if len(reviewers)!=1 or account not in re.split(r'[，,、\s]+',reviewers[0]):
+                    raise ApprovalStatus('op_identity','无法核实当前研发复核人')
+            # Missing deployment mode is never an automatic grant. A local operator
+            # may approve only this node when a separate resource gate remains.
+            require_manual(body,gated_review=owner and cd_order(body) and resource_pending(section))
             return body,'待审批'
-        if (re.findall(r'(?m)^ *- button "你好 ([^"]+)"',body)!=[account]
-                or field(body,'工单编号|工单号')!=number or field(body,'工单类型')!='上线单'
+        if (field(body,'工单编号|工单号')!=number or field(body,'工单类型')!='上线单'
                 or field(body,'变更内容|变更工单详情') in ('','-','暂无数据')):
-            raise ApprovalStatus('op_identity','账号、工单或变更内容未通过核对')
+            raise ApprovalStatus('op_identity','工单或变更内容未通过核对')
         require_manual(body)
         return body,field(body,'工单状态|审批状态')
 
     time.sleep(3)
     before,status=read()
+    identity(before)
     if status in ('已通过','审批通过','已审批通过'):
         if read()!=(before,status):raise ApprovalStatus('op_changed','工单页面已变化')
+        if '管控单ID' in before:raise ApprovalStatus('reviewed','研发复核已通过，不重复操作')
         raise ApprovalStatus('already','页面显示已审批，不重复操作')
     if status not in ('待审批','审批中'):
         raise ApprovalStatus('op_node','无法核实待审批状态')
-    scope=before
-    if '管控单ID' in before:
-        scope=review_node(before.split('发单审批',1)[1].split('变更状态',1)[0])
-        field(before,'发单人')
-        field(before,'创建时间')
+    scope=review_node(review_section(before)) if '管控单ID' in before else before
     button=approval_button(scope)
     if preflight:preflight()
     if read()[0]!=before:raise ApprovalStatus('op_changed','工单页面已变化')
     return read,before,button
 
 
-def execute(session,number,reserve,account,preflight=None):
-    read,before,button=inspect_order(session,number,account,preflight)
+def execute(session,number,reserve,account,preflight=None,*,owner=False,outcome=None):
+    read,before,button=inspect_order(session,number,account,preflight,owner=owner)
     reserve()
     session.call('browser_click',dict(target=button))
-    for _ in range(4):
+    confirmed=False
+    for attempt in range(6):
         time.sleep(1)
-        after,status=read()
-        fields=['发单人','创建时间'] if '管控单ID' in before else ['变更内容|变更工单详情']
-        if status in ('已通过','审批通过','已审批通过') and all(field(after,f)==field(before,f) for f in fields):
+        after,status=read(after_click=True)
+        if identity(after)!=identity(before):
+            raise ApprovalStatus('op_changed','工单或变更内容发生变化')
+        ref=confirmation(after)
+        if ref:
+            if confirmed:continue
+            if '管控单ID' in before and resource_pending(review_section(before))!=resource_pending(review_section(after)):
+                raise ApprovalStatus('op_changed','资源审批状态已变化')
+            scope=review_node(review_section(after)) if '管控单ID' in after else after.split('- dialog ',1)[0]
+            if status not in ('待审批','审批中') or approval_button(scope.replace(' [active]',''))!=button:
+                raise ApprovalStatus('op_changed','审批节点发生变化')
+            if preflight:preflight()
+            confirmed=True
+            session.call('browser_click',dict(target=ref))
+        elif status in ('已通过','审批通过','已审批通过'):
+            if outcome is not None and '管控单ID' in after:
+                outcome['node']='研发复核'
+                outcome['resource_pending']=resource_pending(review_section(after))
             return True
+        elif not confirmed and attempt>=3:
+            break
     return False
 
 
@@ -309,18 +417,26 @@ def process(service,task,decision,runner,*,owner_at=None):
         number,account=check()
         runner.record('正在核对 OP 账号、工单和执行方式…')
         with order_page(number,service.config.get()['browser_pages'],runner) as session:
-            if execute(session,number,reserve,account,preflight):
+            outcome={}
+            if execute(session,number,reserve,account,preflight,owner=owner_at is not None,outcome=outcome):
                 with service.store.db() as db:
                     db.execute('UPDATE op_attempts SET verified=1 WHERE number=?',(number,))
-                return dict(blocked=False,summary=f'上线单 {number} 审批通过，已回读工单状态',reply='done' if decision.get('op_reply') else f'上线单 {number} 审批已通过。')
+                scope=outcome.get('node','工单审批')
+                pending='，资源审批仍在等待' if outcome.get('resource_pending') else ''
+                summary=f'上线单 {number} 已回读确认{scope}通过{pending}'
+                return dict(blocked=False,summary=summary,reply='done' if decision.get('op_reply') else summary+'。')
     except Exception as exc:
         if not attempted:
             reason=str(exc) if isinstance(exc,ValueError) else '连接或校验失败'
             code=exc.code if isinstance(exc,ApprovalStatus) else ''
             if isinstance(exc,PermissionError):code='denied'
             elif isinstance(exc,(browser.BrowserError,OSError,TimeoutError,RuntimeError)):code='page'
+            if code=='reviewed':
+                return dict(blocked=False,summary=reason,feedback=code,reply='这张单的研发复核已通过。')
             if code=='already':
                 return dict(blocked=False,summary=reason,feedback=code,reply='这个工单已经审批通过了。')
+            if code=='op_manual' and owner_at is None:
+                reason+='。若为独立研发复核且资源审批仍待处理，可由本人在讨论中明确同意'
             return dict(blocked=True,summary='未提交审批，'+reason,feedback=code,reply='')
     return dict(blocked=True,feedback='unknown',summary='已尝试审批，结果未知，请在 OP 核实，禁止自动重试',reply='')
 
@@ -356,6 +472,7 @@ def preview(task,cfg,runner):
                     findings='真实私聊还需核对最新消息和重复提交记录。满足条件才会尝试审批，回读成功后才能确认通过。',
                     reply='（仅在回读确认通过后）done' if rule.get('op_reply') else '（仅在回读确认通过后）工单已审批通过。')
     except ApprovalStatus as exc:
+        if exc.code=='reviewed':return dict(blocked=False,summary=f'{label} · {number} 研发复核已通过',reply='这张单的研发复核已通过。')
         if exc.code=='already':
             return dict(blocked=False,summary=f'{label} · {number} 已审批，不重复操作',reply='这个工单已经审批通过了。')
         reason=str(exc)

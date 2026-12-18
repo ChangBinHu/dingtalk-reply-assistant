@@ -948,7 +948,7 @@ class Service:
             def execute():
                 try:
                     if owner_op:
-                        if not (owner_review.approval_intent(followup) or owner_review.short_consent(followup)):
+                        if not op_approval.owner_command(followup):
                             runner.record('正在判断是否同意通过当前上线单')
                             runner.active=Codex(cfg.get('model',''))
                             if not owner_review.semantic_consent(followup,runner.active,order=True):
@@ -1191,7 +1191,9 @@ class Service:
             result=task['action']
             number,_=op_approval.authorized(task,cfg,decision,feedback_only=result.get('blocked') is True)
             code=result.get('feedback')
-            if code=='already' and not result['blocked']:
+            if code=='reviewed' and not result['blocked']:
+                expected='这张单的研发复核已通过。'
+            elif code=='already' and not result['blocked']:
                 expected='这个工单已经审批通过了。'
             elif result['blocked']:
                 expected=auto_reply.failure_notice(result)
